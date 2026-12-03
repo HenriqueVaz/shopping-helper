@@ -1,8 +1,8 @@
-name: Daily scrape
+name: Scrape into hosted database
+# Manual only. The database currently runs locally and the docker compose `scheduler` does the daily runs.
+# To move to a hosted Postgres later: add a DATABASE_URL secret and restore a schedule, e.g.
+#   schedule: [{ cron: "15 5 * * *" }, { cron: "0 4 * * 1" }]
 on:
-  schedule:
-    - cron: "15 5 * * *"   # 05:15 UTC every day (05:15 Lisbon in winter, 06:15 in summer)
-    - cron: "0 4 * * 1"    # Mondays 04:00 UTC: refresh the product catalogue from sitemaps
   workflow_dispatch:
     inputs:
       command:

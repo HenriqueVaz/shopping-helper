@@ -55,3 +55,47 @@ def test_tracked_includes_barcode_twins(conn):
     conn.commit()
     assert [pid for pid, _ in db.tracked_products(conn, "auchan")] == [b]
     assert [pid for pid, _ in db.tracked_products(conn, "continente")] == [a]
+
+
+class FakeResponse:
+    status_code = 200
+
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        pass
+
+
+class FakeFetcher:
+    def __init__(self, pages):
+        self.pages = pages
+        self.urls = []
+
+    def get(self, url):
+        self.urls.append(url)
+        return FakeResponse(self.pages[url])
+
+
+def test_scheduler_prices_new_favourite_right_away(conn):
+    from datetime import datetime, timezone
+
+    from shopping_scraper.schedule import tick
+
+    url = "https://www.lidl.pt/p/gallo-azeite-subtil/p11511675"
+    db.upsert_catalogue(conn, [CatalogueEntry("lidl", "11511675", url, "Gallo azeite subtil")])
+    with conn.cursor() as cur:
+        # pretend the catalogue and today's prices already ran
+        cur.execute("INSERT INTO scrape_runs (store_id, kind, finished_at) VALUES ('lidl', 'index', now()), ('lidl', 'prices', now())")
+        cur.execute("INSERT INTO items (user_id, name) VALUES (1, 'Azeite') RETURNING id")
+        (item,) = cur.fetchone()
+        cur.execute("INSERT INTO item_products (item_id, product_id) SELECT %s, id FROM products", (item,))
+    conn.commit()
+
+    fetcher = FakeFetcher({url: (FIX / "lidl_promo.html").read_text()})
+    due = tick(conn, fetcher, hour=6, now=datetime.now(timezone.utc))
+    assert due == []
+    assert fetcher.urls == [url]  # only the new favourite was fetched
+    with conn.cursor() as cur:
+        cur.execute("SELECT price FROM latest_prices")
+        assert cur.fetchone() == (Decimal("3.79"),)

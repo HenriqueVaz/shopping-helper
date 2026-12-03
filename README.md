@@ -32,20 +32,30 @@ web/       Static UI (no build step)
 db/        SQL migrations and demo seed data
 ```
 
-## Run locally
+## Run it (everything local)
 
-With Docker:
+Needs [Docker Desktop](https://www.docker.com/products/docker-desktop/).
 
 ```sh
-docker compose up --build -d                      # Postgres + API on http://localhost:8080
-docker compose run --rm scraper index --store lidl
-docker compose run --rm scraper prices --store lidl
+docker compose up -d --build        # Postgres + API + scheduler
+open http://localhost:8080
 ```
 
-Or try the UI with demo data, without scraping:
+The `scheduler` container does the scraping on its own:
+
+- on first start it indexes each store's catalogue (a few minutes), then weekly;
+- once a day after 06:00 Lisbon it fetches prices for your favourites (and Lidl's offers);
+- a product you link to a favourite gets its first price within ~10 minutes.
+
+It checks every 10 minutes, so if the laptop was asleep at 06:00 it catches up when it wakes. Data lives in the `pgdata` Docker volume. Ports are bound to localhost only.
+
+Useful commands:
 
 ```sh
-psql postgres://shopping:shopping@localhost:5432/shopping -f db/seed_demo.sql
+docker compose logs -f scheduler                         # what the scraper is doing
+docker compose run --rm scraper prices --store lidl      # run a scrape by hand
+docker compose exec db psql -U shopping                  # look at the data
+psql postgres://shopping:shopping@localhost:5432/shopping -f db/seed_demo.sql   # demo data (wipes everything)
 ```
 
 Without Docker: Postgres 16 with `pg_trgm` and `unaccent`, then
@@ -53,7 +63,7 @@ Without Docker: Postgres 16 with `pg_trgm` and `unaccent`, then
 ```sh
 export DATABASE_URL=postgres://localhost/shopping
 cd backend && go run ./cmd/api            # applies migrations, serves http://localhost:8080
-cd scraper && pip install -e ".[dev]" && python -m shopping_scraper index
+cd scraper && pip install -e ".[dev]" && python -m shopping_scraper daemon
 python -m shopping_scraper scrape https://www.continente.pt/produto/...html   # parse one page
 ```
 
@@ -68,7 +78,7 @@ When a store changes its layout, save a fresh page into `scraper/tests/fixtures/
 
 ## Scheduling and hosting
 
-`.github/workflows/scrape.yml` runs the scraper daily (05:15 UTC) and re-indexes catalogues on Mondays. It needs a `DATABASE_URL` repository secret pointing at a hosted Postgres (e.g. Neon or Supabase free tier). The API is a single container (`backend/Dockerfile`) that can run on Fly.io, Render or a small VPS. If a store blocks GitHub's IP ranges, run the same command from a home machine with cron instead.
+Today everything runs on one machine with docker compose (see above). `.github/workflows/live-smoke.yml` checks weekly, from GitHub's servers, that each store still parses. `.github/workflows/scrape.yml` is manual-only and is there for a later move to a hosted Postgres: add a `DATABASE_URL` secret and restore its schedule.
 
 ## Good to know
 
