@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shopping Helper · comparador de preços</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>Shopping Helper</h1>
+    <nav>
+      <button data-tab="items" class="active">Os meus produtos</button>
+      <button data-tab="promos">Promoções</button>
+      <button data-tab="search">Pesquisar</button>
+    </nav>
+    <span id="health" class="health" title="Estado dos scrapers"></span>
+  </header>
+
+  <main>
+    <section id="tab-items">
+      <div id="basket" class="basket"></div>
+      <div id="items"></div>
+      <p class="empty" id="items-empty" hidden>Ainda não tem produtos. Use <b>Pesquisar</b> para adicionar os que compra habitualmente.</p>
+    </section>
+
+    <section id="tab-promos" hidden>
+      <div class="toolbar">
+        <label><input type="radio" name="promo-scope" value="fav" checked> Só os meus produtos</label>
+        <label><input type="radio" name="promo-scope" value="all"> Todas</label>
+        <select id="promo-store"><option value="">Todas as lojas</option></select>
+      </div>
+      <div id="promos" class="grid"></div>
+    </section>
+
+    <section id="tab-search" hidden>
+      <form id="search-form" class="toolbar">
+        <input id="search-q" type="search" placeholder="ex.: leite meio gordo, azeite, iogurte grego" autocomplete="off" required>
+        <select id="search-store"><option value="">Todas as lojas</option></select>
+        <button type="submit">Pesquisar</button>
+      </form>
+      <div id="results" class="grid"></div>
+    </section>
+  </main>
+
+  <dialog id="item-dialog">
+    <form method="dialog" class="dialog-head">
+      <h2 id="dlg-title"></h2>
+      <button aria-label="Fechar">✕</button>
+    </form>
+    <div class="dlg-edit">
+      <label>Nome <input id="dlg-name"></label>
+      <label>Preferência
+        <select id="dlg-pref">
+          <option value="usual">Compra habitual</option>
+          <option value="preferred">Preferido</option>
+          <option value="liked">Gosto</option>
+        </select>
+      </label>
+      <label>Quantidade <input id="dlg-qty" type="number" min="1" step="1"></label>
+      <button id="dlg-save">Guardar</button>
+      <button id="dlg-delete" class="danger">Remover</button>
+    </div>
+    <h3>Produtos equivalentes</h3>
+    <div id="dlg-products" class="list"></div>
+    <h3>Sugestões noutras lojas</h3>
+    <p class="hint">Mesmo código de barras, ou nome e tamanho parecidos. Adicione os que considera equivalentes.</p>
+    <div id="dlg-suggestions" class="list"></div>
+  </dialog>
+
+  <template id="product-card">
+    <article class="card">
+      <img alt="" loading="lazy">
+      <div class="card-body">
+        <span class="store"></span>
+        <a class="name" target="_blank" rel="noopener"></a>
+        <div class="price-line"></div>
+        <div class="actions"></div>
+      </div>
+    </article>
+  </template>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
