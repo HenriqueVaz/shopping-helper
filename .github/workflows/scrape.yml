@@ -1,0 +1,47 @@
+name: Daily scrape
+on:
+  schedule:
+    - cron: "15 5 * * *"   # 05:15 UTC every day (05:15 Lisbon in winter, 06:15 in summer)
+    - cron: "0 4 * * 1"    # Mondays 04:00 UTC: refresh the product catalogue from sitemaps
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "index or prices"
+        default: prices
+      store:
+        description: "only this store (continente, pingodoce, auchan, lidl); empty = all"
+        default: ""
+
+concurrency: { group: scrape, cancel-in-progress: false }
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install ./scraper
+      - name: Apply migrations
+        run: |
+          sudo apt-get install -y -q postgresql-client >/dev/null
+          for f in db/migrations/*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
+      - name: Run scraper
+        env:
+          INPUT_COMMAND: ${{ github.event.inputs.command }}
+          INPUT_STORE: ${{ github.event.inputs.store }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          CMD="$INPUT_COMMAND"
+          if [ -z "$CMD" ]; then
+            if [ "$SCHEDULE" = "0 4 * * 1" ]; then CMD=index; else CMD=prices; fi
+          fi
+          case "$CMD" in index|prices) ;; *) echo "bad command: $CMD"; exit 2;; esac
+          if [ -n "$INPUT_STORE" ]; then
+            python -m shopping_scraper "$CMD" --store "$INPUT_STORE"
+          else
+            python -m shopping_scraper "$CMD"
+          fi

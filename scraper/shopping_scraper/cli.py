@@ -1,0 +1,136 @@
+"""Command line entry point.
+
+  python -m shopping_scraper index   [--store continente]      # refresh catalogue from sitemaps
+  python -m shopping_scraper prices  [--store auchan] [--backfill 200]
+  python -m shopping_scraper scrape  URL [--save]              # parse one page (debugging / adding a product)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from dataclasses import asdict
+
+from . import db
+from .http import Fetcher
+from .sitemap import iter_catalogue
+from .stores import STORES, ParseError, store_for_url
+
+log = logging.getLogger("shopping_scraper")
+
+
+def cmd_index(args) -> int:
+    conn = db.connect()
+    fetcher = Fetcher(delay=args.delay)
+    failed = 0
+    for store in _stores(args.store):
+        run = db.start_run(conn, store.id, "index")
+        try:
+            entries = list(iter_catalogue(store, fetcher))
+            n = db.upsert_catalogue(conn, entries)
+            gone = db.deactivate_missing(conn, store.id, {e.sku for e in entries}) if entries else 0
+            conn.commit()
+            db.finish_run(conn, run, n, 0, None)
+            log.info("%s: %d products in catalogue, %d deactivated", store.id, n, gone)
+        except Exception as exc:  # keep going with the other stores
+            conn.rollback()
+            failed += 1
+            db.finish_run(conn, run, 0, 1, repr(exc)[:500])
+            log.exception("%s: index failed", store.id)
+    fetcher.close()
+    return 1 if failed else 0
+
+
+def cmd_prices(args) -> int:
+    conn = db.connect()
+    fetcher = Fetcher(delay=args.delay)
+    unhealthy = 0
+    for store in _stores(args.store):
+        if store.full_catalogue:
+            targets = db.tracked_products(conn, store.id)
+        else:
+            targets = db.all_active(conn, store.id)  # offers-only stores are small: refresh all
+        if args.backfill:
+            known = {pid for pid, _ in targets}
+            targets += [t for t in db.unscraped_products(conn, store.id, args.backfill) if t[0] not in known]
+        run = db.start_run(conn, store.id, "prices")
+        ok = errors = 0
+        last_error = None
+        for _pid, url in targets:
+            try:
+                resp = fetcher.get(url)
+                if resp.status_code == 404:
+                    raise ParseError("404")
+                resp.raise_for_status()
+                snap = store.parse_product(resp.text, url)
+                db.save_snapshot(conn, snap)
+                conn.commit()
+                ok += 1
+            except Exception as exc:
+                conn.rollback()
+                errors += 1
+                last_error = f"{url}: {exc!r}"[:500]
+                log.warning("%s", last_error)
+        db.finish_run(conn, run, ok, errors, last_error)
+        log.info("%s: %d prices saved, %d errors (of %d)", store.id, ok, errors, len(targets))
+        if targets and errors > len(targets) / 2:
+            unhealthy += 1
+    fetcher.close()
+    return 1 if unhealthy else 0
+
+
+def cmd_scrape(args) -> int:
+    store = store_for_url(args.url)
+    if not store:
+        print(f"unsupported URL: {args.url}", file=sys.stderr)
+        return 2
+    fetcher = Fetcher(delay=0)
+    resp = fetcher.get(args.url)
+    resp.raise_for_status()
+    snap = store.parse_product(resp.text, args.url)
+    print(json.dumps(asdict(snap), default=str, ensure_ascii=False, indent=2))
+    if args.save:
+        conn = db.connect()
+        pid = db.save_snapshot(conn, snap)
+        conn.commit()
+        print(f"saved as product {pid}", file=sys.stderr)
+    return 0
+
+
+def _stores(only: str | None):
+    if only:
+        if only not in STORES:
+            raise SystemExit(f"unknown store {only!r}; choose from {', '.join(STORES)}")
+        return [STORES[only]]
+    return list(STORES.values())
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="shopping_scraper")
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--delay", type=float, default=1.5, help="seconds between requests (per process)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("index", help="refresh the product catalogue from store sitemaps")
+    s.add_argument("--store")
+    s.set_defaults(func=cmd_index)
+
+    s = sub.add_parser("prices", help="fetch today's prices for tracked products")
+    s.add_argument("--store")
+    s.add_argument("--backfill", type=int, default=0, help="also scrape up to N never-scraped products per store")
+    s.set_defaults(func=cmd_prices)
+
+    s = sub.add_parser("scrape", help="parse a single product URL")
+    s.add_argument("url")
+    s.add_argument("--save", action="store_true")
+    s.set_defaults(func=cmd_scrape)
+
+    args = p.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

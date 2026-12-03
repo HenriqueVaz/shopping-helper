@@ -1,0 +1,351 @@
+// Package api exposes the JSON HTTP API and serves the web UI.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/match"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/store"
+)
+
+type Server struct {
+	DB     *store.DB
+	WebDir string
+	Log    *slog.Logger
+}
+
+type ctxKey int
+
+const userKey ctxKey = 0
+
+// DefaultUserID is used until authentication is added; every query is already scoped by user.
+const DefaultUserID int64 = 1
+
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/stores", s.stores)
+	mux.HandleFunc("GET /api/products", s.searchProducts)
+	mux.HandleFunc("GET /api/products/{id}", s.product)
+	mux.HandleFunc("GET /api/items", s.listItems)
+	mux.HandleFunc("POST /api/items", s.createItem)
+	mux.HandleFunc("PATCH /api/items/{id}", s.updateItem)
+	mux.HandleFunc("DELETE /api/items/{id}", s.deleteItem)
+	mux.HandleFunc("POST /api/items/{id}/products", s.linkProduct)
+	mux.HandleFunc("DELETE /api/items/{id}/products/{pid}", s.unlinkProduct)
+	mux.HandleFunc("GET /api/items/{id}/suggestions", s.suggestions)
+	mux.HandleFunc("GET /api/basket", s.basket)
+	mux.HandleFunc("GET /api/promotions", s.promotions)
+	if s.WebDir != "" {
+		mux.Handle("GET /", http.FileServer(http.Dir(s.WebDir)))
+	}
+	return s.withUser(s.logRequests(mux))
+}
+
+func (s *Server) withUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Placeholder for auth: single user for now.
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey, DefaultUserID)))
+	})
+}
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		if s.Log != nil {
+			s.Log.Debug("request", "method", r.Method, "path", r.URL.Path, "dur", time.Since(start))
+		}
+	})
+}
+
+func userID(r *http.Request) int64 { return r.Context().Value(userKey).(int64) }
+
+// ---------- handlers ----------
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	runs, err := s.DB.LatestRuns(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	healthy := true
+	for _, run := range runs {
+		if run.Kind == "prices" && !run.Healthy {
+			healthy = false
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scrapers_healthy": healthy, "runs": runs})
+}
+
+func (s *Server) stores(w http.ResponseWriter, r *http.Request) {
+	st, err := s.DB.Stores(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) searchProducts(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	ps, err := s.DB.SearchProducts(r.Context(), store.SearchParams{Query: q.Get("q"), StoreID: q.Get("store"), Limit: limit})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ps)
+}
+
+func (s *Server) product(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	p, err := s.DB.Product(r.Context(), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days <= 0 || days > 730 {
+		days = 90
+	}
+	hist, err := s.DB.PriceHistory(r.Context(), id, days)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"product": p, "history": hist})
+}
+
+func (s *Server) comparisons(ctx context.Context, uid int64) ([]match.Comparison, error) {
+	items, err := s.DB.Items(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]match.Comparison, len(items))
+	for i, it := range items {
+		out[i] = match.Compare(it)
+	}
+	return out, nil
+}
+
+func (s *Server) listItems(w http.ResponseWriter, r *http.Request) {
+	cs, err := s.comparisons(r.Context(), userID(r))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cs)
+}
+
+func (s *Server) basket(w http.ResponseWriter, r *http.Request) {
+	cs, err := s.comparisons(r.Context(), userID(r))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, match.BuildBasket(cs))
+}
+
+func (s *Server) createItem(w http.ResponseWriter, r *http.Request) {
+	var in store.ItemInput
+	if !readJSON(w, r, &in) || !validItem(w, in) {
+		return
+	}
+	id, err := s.DB.CreateItem(r.Context(), userID(r), in)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	it, err := s.DB.Item(r.Context(), userID(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, match.Compare(it))
+}
+
+func (s *Server) updateItem(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in store.ItemInput
+	if !readJSON(w, r, &in) || !validItem(w, in) {
+		return
+	}
+	if err := s.DB.UpdateItem(r.Context(), userID(r), id, in); err != nil {
+		s.fail(w, err)
+		return
+	}
+	it, err := s.DB.Item(r.Context(), userID(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, match.Compare(it))
+}
+
+func (s *Server) deleteItem(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := s.DB.DeleteItem(r.Context(), userID(r), id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) linkProduct(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		ProductID int64 `json:"product_id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.ProductID <= 0 {
+		writeError(w, http.StatusBadRequest, "product_id is required")
+		return
+	}
+	if err := s.DB.LinkProduct(r.Context(), userID(r), id, in.ProductID); err != nil {
+		s.fail(w, err)
+		return
+	}
+	it, err := s.DB.Item(r.Context(), userID(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, match.Compare(it))
+}
+
+func (s *Server) unlinkProduct(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	pid, ok := pathID(w, r, "pid")
+	if !ok {
+		return
+	}
+	if err := s.DB.UnlinkProduct(r.Context(), userID(r), id, pid); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	it, err := s.DB.Item(r.Context(), userID(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	cands, err := s.DB.Candidates(r.Context(), id, 60)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, match.RankSuggestions(it, cands, 20))
+}
+
+func (s *Server) promotions(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	ps, err := s.DB.Promotions(r.Context(), store.PromoFilter{
+		UserID:         userID(r),
+		FavouritesOnly: q.Get("scope") != "all",
+		StoreID:        q.Get("store"),
+		Limit:          limit,
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ps)
+}
+
+// ---------- helpers ----------
+
+func validItem(w http.ResponseWriter, in store.ItemInput) bool {
+	if in.Preference != nil {
+		switch *in.Preference {
+		case "usual", "liked", "preferred":
+		default:
+			writeError(w, http.StatusBadRequest, "preference must be usual, liked or preferred")
+			return false
+		}
+	}
+	if in.Quantity != nil && *in.Quantity < 1 {
+		writeError(w, http.StatusBadRequest, "quantity must be at least 1")
+		return false
+	}
+	if in.Name != nil && *in.Name == "" {
+		writeError(w, http.StatusBadRequest, "name cannot be empty")
+		return false
+	}
+	return true
+}
+
+func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid "+name)
+		return 0, false
+	}
+	return id, true
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err.Error() == "name is required" {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.Log != nil {
+		s.Log.Error("request failed", "err", err)
+	}
+	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

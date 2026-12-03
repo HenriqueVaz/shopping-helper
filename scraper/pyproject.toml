@@ -1,0 +1,23 @@
+[project]
+name = "shopping-scraper"
+version = "0.1.0"
+description = "Scrapers for Portuguese supermarket product pages"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "selectolax>=0.3.21",
+    "psycopg[binary]>=3.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["shopping_scraper*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
