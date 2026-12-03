@@ -127,3 +127,33 @@ def finish_run(conn: psycopg.Connection, run_id: int, ok: int, errors: int, last
             (ok, errors, last_error, run_id),
         )
     conn.commit()
+
+
+def tracked_unscraped(conn: psycopg.Connection, store: str) -> list[tuple[int, str]]:
+    """Products linked to a favourite that have never been scraped (added since the last run)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT DISTINCT p.id, p.url FROM products p JOIN item_products ip ON ip.product_id = p.id
+            WHERE p.store_id = %s AND p.active AND p.last_scraped IS NULL ORDER BY p.id
+            """,
+            (store,),
+        )
+        return cur.fetchall()
+
+
+def last_run(conn: psycopg.Connection, kind: str):
+    """Start time of the most recent finished run of this kind, across stores (None if never)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT max(started_at) FROM scrape_runs WHERE kind = %s AND finished_at IS NOT NULL", (kind,))
+        (ts,) = cur.fetchone()
+    conn.commit()
+    return ts
+
+
+def catalogue_size(conn: psycopg.Connection) -> int:
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM products")
+        (n,) = cur.fetchone()
+    conn.commit()
+    return n

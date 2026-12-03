@@ -3,6 +3,7 @@
   python -m shopping_scraper index   [--store continente]      # refresh catalogue from sitemaps
   python -m shopping_scraper prices  [--store auchan] [--backfill 200]
   python -m shopping_scraper scrape  URL [--save]              # parse one page (debugging / adding a product)
+  python -m shopping_scraper daemon                            # local scheduler (used by docker compose)
 """
 
 from __future__ import annotations
@@ -24,8 +25,15 @@ log = logging.getLogger("shopping_scraper")
 def cmd_index(args) -> int:
     conn = db.connect()
     fetcher = Fetcher(delay=args.delay)
+    failed = cmd_index_conn(conn, fetcher, _stores(args.store))
+    fetcher.close()
+    return 1 if failed else 0
+
+
+def cmd_index_conn(conn, fetcher: Fetcher, stores) -> int:
+    """Refresh the catalogue of each store from its sitemaps. Returns how many stores failed."""
     failed = 0
-    for store in _stores(args.store):
+    for store in stores:
         run = db.start_run(conn, store.id, "index")
         try:
             entries = list(iter_catalogue(store, fetcher))
@@ -39,22 +47,35 @@ def cmd_index(args) -> int:
             failed += 1
             db.finish_run(conn, run, 0, 1, repr(exc)[:500])
             log.exception("%s: index failed", store.id)
-    fetcher.close()
-    return 1 if failed else 0
+    return failed
 
 
 def cmd_prices(args) -> int:
     conn = db.connect()
     fetcher = Fetcher(delay=args.delay)
+    unhealthy = run_prices(conn, fetcher, _stores(args.store), backfill=args.backfill)
+    fetcher.close()
+    return 1 if unhealthy else 0
+
+
+def run_prices(conn, fetcher: Fetcher, stores, backfill: int = 0, only_new: bool = False) -> int:
+    """Scrape prices for each store's tracked products. Returns how many stores were unhealthy.
+
+    only_new: just the tracked products that were never scraped (e.g. a favourite added today).
+    """
     unhealthy = 0
-    for store in _stores(args.store):
-        if store.full_catalogue:
+    for store in stores:
+        if only_new:
+            targets = db.tracked_unscraped(conn, store.id)
+        elif store.full_catalogue:
             targets = db.tracked_products(conn, store.id)
         else:
             targets = db.all_active(conn, store.id)  # offers-only stores are small: refresh all
-        if args.backfill:
+        if backfill:
             known = {pid for pid, _ in targets}
-            targets += [t for t in db.unscraped_products(conn, store.id, args.backfill) if t[0] not in known]
+            targets += [t for t in db.unscraped_products(conn, store.id, backfill) if t[0] not in known]
+        if only_new and not targets:
+            continue
         run = db.start_run(conn, store.id, "prices")
         ok = errors = 0
         last_error = None
@@ -77,8 +98,14 @@ def cmd_prices(args) -> int:
         log.info("%s: %d prices saved, %d errors (of %d)", store.id, ok, errors, len(targets))
         if targets and errors > len(targets) / 2:
             unhealthy += 1
-    fetcher.close()
-    return 1 if unhealthy else 0
+    return unhealthy
+
+
+def cmd_daemon(args) -> int:
+    from .schedule import run_forever
+
+    run_forever(args)
+    return 0
 
 
 def cmd_scrape(args) -> int:
@@ -121,6 +148,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--store")
     s.add_argument("--backfill", type=int, default=0, help="also scrape up to N never-scraped products per store")
     s.set_defaults(func=cmd_prices)
+
+    s = sub.add_parser("daemon", help="stay running: daily prices, weekly catalogue, new favourites within minutes")
+    s.add_argument("--hour", type=int, default=6, help="local hour (Europe/Lisbon) after which the daily run starts")
+    s.add_argument("--poll", type=int, default=600, help="seconds between checks")
+    s.set_defaults(func=cmd_daemon)
 
     s = sub.add_parser("scrape", help="parse a single product URL")
     s.add_argument("url")
