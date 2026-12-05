@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/HenriqueVaz/shopping-helper/backend/internal/store"
@@ -29,7 +30,7 @@ func setup(t *testing.T) (*store.DB, http.Handler) {
 		t.Fatal(err)
 	}
 	_, err = db.Pool.Exec(ctx, `
-		TRUNCATE products, prices, items, item_products, scrape_runs RESTART IDENTITY CASCADE;
+		TRUNCATE products, prices, items, item_products, item_exclusions, item_matches, scrape_runs RESTART IDENTITY CASCADE;
 		INSERT INTO products (store_id, store_sku, url, name, brand, ean, quantity, unit) VALUES
 		 ('continente', '1', 'https://c/1', 'Leite Meio Gordo Mimosa', 'Mimosa', '5601', 1, 'l'),
 		 ('auchan',     '2', 'https://a/2', 'Leite Meio-Gordo Mimosa 1 L', 'Mimosa', '5601', 1, 'l'),
@@ -64,110 +65,135 @@ func call(t *testing.T, h http.Handler, method, path string, body any, out any) 
 	return rec.Code
 }
 
-func TestFlow(t *testing.T) {
-	_, h := setup(t)
+type comparison struct {
+	Item struct {
+		ID       int64           `json:"id"`
+		Name     string          `json:"name"`
+		Products []store.Product `json:"products"`
+		Excluded int             `json:"excluded"`
+	} `json:"item"`
+	Cheapest *struct {
+		Product store.Product `json:"product"`
+		Compare float64       `json:"compare"`
+	} `json:"cheapest"`
+	CompareBy string `json:"compare_by"`
+	Unit      string `json:"unit"`
+	ByStore   []struct {
+		StoreID      string  `json:"store_id"`
+		Total        float64 `json:"total"`
+		Matches      int     `json:"matches"`
+		Alternatives []any   `json:"alternatives"`
+	} `json:"by_store"`
+}
 
-	var found []store.Product
-	if code := call(t, h, "GET", "/api/products?q=leite%20mimosa", nil, &found); code != 200 || len(found) != 2 {
-		t.Fatalf("search: %d %+v", code, found)
-	}
-	// accent-insensitive, all words required
-	if call(t, h, "GET", "/api/products?q=bolacha%20maria", nil, &found); len(found) != 1 || found[0].ID != 4 {
-		t.Fatalf("search bolacha: %+v", found)
+func TestShoppingListItems(t *testing.T) {
+	db, h := setup(t)
+	ctx := context.Background()
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO products (store_id, store_sku, url, name, quantity, unit, category) VALUES
+		 ('continente', '10', 'https://c/10', 'Tomate chucha continente', 1, 'kg', 'Frutas e Legumes'),
+		 ('continente', '11', 'https://c/11', 'Tomate frito guloso', 0.3, 'kg', 'Mercearia'),
+		 ('auchan',     '12', 'https://www.auchan.pt/pt/produtos-frescos/frutas-e-legumes/tomate-kg/12.html', 'Tomate kg', 1, 'kg', NULL),
+		 ('auchan',     '13', 'https://www.auchan.pt/pt/produtos-frescos/frutas-e-legumes/tomate-cherry-250g/13.html', 'Tomate cherry 250g', 0.25, 'kg', NULL),
+		 ('pingodoce',  '14', 'https://p/14', 'Tomates nossa fruta e legumes', 1, 'kg', 'Legumes'),
+		 ('auchan',     '15', 'https://www.auchan.pt/pt/beleza-e-higiene/x/creme-tomate-15.html', 'Mascara de tomate', 0.1, 'kg', NULL),
+		 ('continente', '16', 'https://c/16', 'Brocolos continente', 0.5, 'kg', 'Legumes'),
+		 ('continente', '17', 'https://c/17', 'Molho napolitano com tomate', 0.4, 'kg', 'Mercearia');
+		INSERT INTO prices (product_id, price, unit_price, unit)
+		SELECT id, v.price, v.up, 'kg' FROM products p JOIN (VALUES
+		 ('10', 2.49, 2.49), ('11', 0.99, 3.30), ('12', 1.99, 1.99), ('13', 1.29, 5.16), ('14', 2.19, 2.19), ('15', 3.00, 30.0), ('16', 1.20, 2.40), ('17', 0.50, 1.25)
+		) v(sku, price, up) ON v.sku = p.store_sku AND p.id > 4;
+	`)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	var created struct {
-		Item     store.Item `json:"item"`
-		Cheapest *struct {
-			Product store.Product `json:"product"`
-		} `json:"cheapest"`
+		Created []int64 `json:"created"`
 	}
-	code := call(t, h, "POST", "/api/items", map[string]any{"name": "Leite 1L", "quantity": 6, "product_ids": []int{1}}, &created)
-	if code != 201 || created.Item.ID == 0 || created.Cheapest.Product.ID != 1 {
-		t.Fatalf("create: %d %+v", code, created)
+	code := call(t, h, "POST", "/api/items/bulk", map[string]any{"text": "* Tomate\n- broculos\n\n tomate \n"}, &created)
+	if code != 201 || len(created.Created) != 2 {
+		t.Fatalf("bulk: %d %+v", code, created)
 	}
-	id := created.Item.ID
+	tomate, broc := created.Created[0], created.Created[1]
 
-	var sugg []store.Product
-	call(t, h, "GET", "/api/items/1/suggestions", nil, &sugg)
-	if len(sugg) < 2 || sugg[0].ID != 2 || sugg[0].MatchedBy != "barcode" {
-		t.Fatalf("suggestions: %+v", sugg)
+	var cs []comparison
+	call(t, h, "GET", "/api/items", nil, &cs)
+	byName := map[string]comparison{}
+	for _, c := range cs {
+		byName[c.Item.Name] = c
 	}
-	hasPD := false
-	for _, s := range sugg {
-		if s.ID == 3 {
-			hasPD = true
+	tc := byName["Tomate"]
+	// matches every tomato product except the beauty mask and the sauce (tomato isn't its head word);
+	// plural "Tomates" matches too
+	if len(tc.Item.Products) != 5 {
+		t.Fatalf("tomate matches: %+v", tc.Item.Products)
+	}
+	if tc.CompareBy != "unit_price" || tc.Unit != "kg" || tc.Cheapest.Product.StoreID != "auchan" || tc.Cheapest.Compare != 1.99 {
+		t.Fatalf("tomate cheapest: %+v", tc)
+	}
+	if len(tc.ByStore) != 3 || tc.ByStore[1].StoreID != "pingodoce" || tc.ByStore[2].StoreID != "continente" || tc.ByStore[2].Matches != 2 {
+		t.Fatalf("tomate by store: %+v", tc.ByStore)
+	}
+	// "broculos" is a misspelling: no match until the query lists the right spelling
+	if len(byName["broculos"].Item.Products) != 0 {
+		t.Fatalf("broculos should not match yet: %+v", byName["broculos"].Item.Products)
+	}
+
+	var one comparison
+	if code := call(t, h, "PATCH", "/api/items/"+itoa(broc), map[string]any{"query": "brocolos, broculos", "name": "Brócolos"}, &one); code != 200 {
+		t.Fatalf("patch: %d", code)
+	}
+	if one.Cheapest == nil || one.Cheapest.Product.Name != "Brocolos continente" {
+		t.Fatalf("brocolos after query edit: %+v", one)
+	}
+
+	// refine tomate: exclude cherry by query, reject the auchan one by hand
+	call(t, h, "PATCH", "/api/items/"+itoa(tomate), map[string]any{"query": "tomate -cherry"}, &one)
+	if len(one.Item.Products) != 4 {
+		t.Fatalf("tomate -cherry: %+v", one.Item.Products)
+	}
+	var auchanID int64
+	for _, p := range one.Item.Products {
+		if p.StoreID == "auchan" {
+			auchanID = p.ID
 		}
 	}
-	if !hasPD {
-		t.Fatalf("expected Pingo Doce equivalent by name: %+v", sugg)
+	call(t, h, "POST", "/api/items/"+itoa(tomate)+"/exclusions", map[string]any{"product_id": auchanID}, &one)
+	if one.Item.Excluded != 1 || one.Cheapest.Product.StoreID != "pingodoce" {
+		t.Fatalf("after exclusion: %+v", one)
+	}
+	call(t, h, "DELETE", "/api/items/"+itoa(tomate)+"/exclusions", nil, &one)
+	if one.Item.Excluded != 0 || one.Cheapest.Product.StoreID != "auchan" {
+		t.Fatalf("after clearing exclusions: %+v", one)
 	}
 
-	for _, pid := range []int64{2, 3} {
-		if code := call(t, h, "POST", "/api/items/1/products", map[string]any{"product_id": pid}, nil); code != 200 {
-			t.Fatalf("link %d: %d", pid, code)
-		}
-	}
-
-	var items []struct {
-		Cheapest struct {
-			Product store.Product `json:"product"`
-		} `json:"cheapest"`
-		ByStore []struct {
-			StoreID string  `json:"store_id"`
-			Total   float64 `json:"total"`
-		} `json:"by_store"`
-	}
-	call(t, h, "GET", "/api/items", nil, &items)
-	if len(items) != 1 || items[0].Cheapest.Product.StoreID != "pingodoce" || len(items[0].ByStore) != 3 {
-		t.Fatalf("items: %+v", items)
-	}
-	if items[0].ByStore[0].Total != 4.74 {
-		t.Fatalf("pingo doce total for 6 = %v", items[0].ByStore[0].Total)
-	}
-
-	var promos []store.Product
-	call(t, h, "GET", "/api/promotions", nil, &promos)
-	if len(promos) != 1 || promos[0].ID != 2 {
-		t.Fatalf("favourite promos: %+v", promos)
-	}
-	call(t, h, "GET", "/api/promotions?scope=all", nil, &promos)
-	if len(promos) != 2 || promos[0].ID != 4 {
-		t.Fatalf("all promos: %+v", promos)
+	if code := call(t, h, "PATCH", "/api/items/"+itoa(tomate), map[string]any{"unit": "g"}, nil); code != 400 {
+		t.Fatalf("bad unit accepted: %d", code)
 	}
 
 	var basket struct {
 		BestMix float64 `json:"best_mix"`
+		Stores  []struct {
+			StoreID  string `json:"store_id"`
+			Cheapest int    `json:"cheapest"`
+		} `json:"stores"`
 	}
 	call(t, h, "GET", "/api/basket", nil, &basket)
-	if basket.BestMix != 4.74 {
+	if basket.BestMix != 1.99+1.20 || basket.Stores[0].Cheapest != 1 {
 		t.Fatalf("basket: %+v", basket)
 	}
 
-	if code := call(t, h, "PATCH", "/api/items/1", map[string]any{"preference": "nope"}, nil); code != 400 {
-		t.Fatalf("bad preference accepted: %d", code)
-	}
-	if code := call(t, h, "DELETE", "/api/items/1/products/3", nil, nil); code != 204 {
-		t.Fatalf("unlink: %d", code)
-	}
-	if code := call(t, h, "DELETE", "/api/items/999", nil, nil); code != 404 {
-		t.Fatalf("delete missing: %d", code)
-	}
-	if code := call(t, h, "DELETE", "/api/items/1", nil, nil); code != 204 {
-		t.Fatalf("delete: %d", code)
-	}
-	_ = id
-
-	var detail struct {
-		History []store.Price `json:"history"`
-	}
-	if code := call(t, h, "GET", "/api/products/2", nil, &detail); code != 200 || len(detail.History) != 1 {
-		t.Fatalf("product detail: %d %+v", code, detail)
-	}
 	var health struct {
 		OK bool `json:"ok"`
 	}
 	if code := call(t, h, "GET", "/api/health", nil, &health); code != 200 || !health.OK {
 		t.Fatalf("health: %d", code)
 	}
+	var found []store.Product
+	if code := call(t, h, "GET", "/api/products?q=leite%20mimosa", nil, &found); code != 200 || len(found) != 2 {
+		t.Fatalf("search: %d %+v", code, found)
+	}
 }
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

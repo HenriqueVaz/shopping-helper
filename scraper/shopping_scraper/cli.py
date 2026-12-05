@@ -17,7 +17,7 @@ from dataclasses import asdict
 from . import db
 from .http import Fetcher
 from .sitemap import iter_catalogue
-from .stores import STORES, ParseError, store_for_url
+from .stores import STORES, Blocked, ParseError, ProductGone, store_for_url
 
 log = logging.getLogger("shopping_scraper")
 
@@ -47,6 +47,8 @@ def cmd_index_conn(conn, fetcher: Fetcher, stores) -> int:
             failed += 1
             db.finish_run(conn, run, 0, 1, repr(exc)[:500])
             log.exception("%s: index failed", store.id)
+    n = db.refresh_item_matches(conn)
+    log.info("re-matched shopping-list items: %d matches", n)
     return failed
 
 
@@ -56,6 +58,14 @@ def cmd_prices(args) -> int:
     unhealthy = run_prices(conn, fetcher, _stores(args.store), backfill=args.backfill)
     fetcher.close()
     return 1 if unhealthy else 0
+
+
+MAX_BLOCKED = 5
+
+
+def _is_challenge(resp) -> bool:
+    body = resp.text[:5000].lower()
+    return "just a moment" in body or "cf-chl" in body or resp.headers.get("cf-mitigated") == "challenge"
 
 
 def run_prices(conn, fetcher: Fetcher, stores, backfill: int = 0, only_new: bool = False) -> int:
@@ -77,27 +87,50 @@ def run_prices(conn, fetcher: Fetcher, stores, backfill: int = 0, only_new: bool
         if only_new and not targets:
             continue
         run = db.start_run(conn, store.id, "prices")
-        ok = errors = 0
+        ok = errors = gone = blocked = 0
         last_error = None
-        for _pid, url in targets:
+        for pid, url in targets:
             try:
                 resp = fetcher.get(url)
                 if resp.status_code == 404:
-                    raise ParseError("404")
+                    raise ProductGone("404")
+                if resp.status_code in (403, 429, 503) and _is_challenge(resp):
+                    raise Blocked(f"HTTP {resp.status_code} bot check")
                 resp.raise_for_status()
                 snap = store.parse_product(resp.text, url)
                 db.save_snapshot(conn, snap)
                 conn.commit()
                 ok += 1
+                blocked = 0
+            except ProductGone as exc:
+                conn.rollback()
+                db.deactivate(conn, pid)
+                conn.commit()
+                gone += 1
+                log.info("%s: no longer sold (%s), marked inactive", url, exc)
+            except Blocked as exc:
+                conn.rollback()
+                errors += 1
+                blocked += 1
+                last_error = f"{url}: {exc}"
+                log.warning("%s", last_error)
+                if blocked >= MAX_BLOCKED:
+                    # don't keep knocking on a door that's closed to us
+                    last_error = f"stopped after {blocked} refused requests in a row: {last_error}"[:500]
+                    log.warning("%s: %s", store.id, last_error)
+                    break
             except Exception as exc:
                 conn.rollback()
                 errors += 1
                 last_error = f"{url}: {exc!r}"[:500]
                 log.warning("%s", last_error)
         db.finish_run(conn, run, ok, errors, last_error)
-        log.info("%s: %d prices saved, %d errors (of %d)", store.id, ok, errors, len(targets))
+        log.info("%s: %d prices saved, %d delisted, %d errors (of %d)", store.id, ok, gone, errors, len(targets))
         if targets and errors > len(targets) / 2:
             unhealthy += 1
+        if ok or gone:
+            # scraped pages add categories and sizes, which can change what matches an item
+            db.refresh_item_matches(conn)
     return unhealthy
 
 

@@ -8,32 +8,40 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Item is something the user buys ("Leite meio-gordo 1L"), linked to equivalent products in several stores.
+// Item is something the user buys, described generically ("peito de frango").
+// It is matched automatically against every store's catalogue (see db/migrations/002); the user can
+// refine the search query, reject products, or pin specific ones.
 type Item struct {
 	ID         int64     `json:"id"`
 	Name       string    `json:"name"`
+	Query      *string   `json:"query,omitempty"` // search terms; defaults to Name
+	Unit       *string   `json:"unit,omitempty"`  // only compare products sold per kg / l / un
 	Preference string    `json:"preference"`
 	Quantity   int       `json:"quantity"`
 	CreatedAt  time.Time `json:"created_at"`
-	Products   []Product `json:"products"`
+	Products   []Product `json:"products"` // matched products, best match first within each store
+	Excluded   int       `json:"excluded"` // how many products the user rejected
 }
 
 type ItemInput struct {
 	Name       *string `json:"name"`
+	Query      *string `json:"query"`
+	Unit       *string `json:"unit"`
 	Preference *string `json:"preference"`
 	Quantity   *int    `json:"quantity"`
 	ProductIDs []int64 `json:"product_ids"`
 }
 
 func (db *DB) Items(ctx context.Context, userID int64) ([]Item, error) {
-	rows, err := db.Pool.Query(ctx, `SELECT id, name, preference, quantity, created_at FROM items
-		WHERE user_id = $1 ORDER BY lower(name)`, userID)
+	rows, err := db.Pool.Query(ctx, `SELECT i.id, i.name, i.query, i.unit, i.preference, i.quantity, i.created_at,
+		(SELECT count(*) FROM item_exclusions x WHERE x.item_id = i.id)::int
+		FROM items i WHERE i.user_id = $1 ORDER BY lower(i.name)`, userID)
 	if err != nil {
 		return nil, err
 	}
 	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Item, error) {
 		var it Item
-		err := r.Scan(&it.ID, &it.Name, &it.Preference, &it.Quantity, &it.CreatedAt)
+		err := r.Scan(&it.ID, &it.Name, &it.Query, &it.Unit, &it.Preference, &it.Quantity, &it.CreatedAt, &it.Excluded)
 		it.Products = []Product{}
 		return it, err
 	})
@@ -46,24 +54,33 @@ func (db *DB) Items(ctx context.Context, userID int64) ([]Item, error) {
 		idx[it.ID] = i
 		ids[i] = it.ID
 	}
-	prow, err := db.Pool.Query(ctx, `SELECT `+productCols+`, ip.item_id
-		FROM item_products ip JOIN products p ON p.id = ip.product_id
+	prow, err := db.Pool.Query(ctx, `SELECT `+productCols+`, m.item_id, m.rank, m.pinned
+		FROM item_matches m JOIN products p ON p.id = m.product_id
 		LEFT JOIN latest_prices lp ON lp.product_id = p.id
-		WHERE ip.item_id = ANY($1) ORDER BY p.store_id, p.name`, ids)
+		WHERE m.item_id = ANY($1) ORDER BY p.store_id, m.rank`, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer prow.Close()
 	for prow.Next() {
 		var itemID int64
-		p, err := scanProduct(prow, &itemID)
+		var rank int
+		var pinned bool
+		p, err := scanProduct(prow, &itemID, &rank, &pinned)
 		if err != nil {
 			return nil, err
 		}
+		p.Rank, p.Pinned = rank, pinned
 		i := idx[itemID]
 		items[i].Products = append(items[i].Products, p)
 	}
 	return items, prow.Err()
+}
+
+// RefreshMatches recomputes which catalogue products match an item.
+func (db *DB) RefreshMatches(ctx context.Context, itemID int64) error {
+	_, err := db.Pool.Exec(ctx, `SELECT refresh_item_matches($1)`, itemID)
+	return err
 }
 
 func (db *DB) Item(ctx context.Context, userID, itemID int64) (Item, error) {
@@ -92,8 +109,9 @@ func (db *DB) CreateItem(ctx context.Context, userID int64, in ItemInput) (int64
 	}
 	var id int64
 	err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO items (user_id, name, preference, quantity) VALUES ($1, $2, $3, $4) RETURNING id`,
-			userID, *in.Name, pref, qty).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO items (user_id, name, query, unit, preference, quantity)
+			VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6) RETURNING id`,
+			userID, *in.Name, in.Query, in.Unit, pref, qty).Scan(&id); err != nil {
 			return err
 		}
 		for _, pid := range in.ProductIDs {
@@ -101,22 +119,27 @@ func (db *DB) CreateItem(ctx context.Context, userID int64, in ItemInput) (int64
 				return err
 			}
 		}
-		return nil
+		_, err := tx.Exec(ctx, `SELECT refresh_item_matches($1)`, id)
+		return err
 	})
 	return id, err
 }
 
 func (db *DB) UpdateItem(ctx context.Context, userID, itemID int64, in ItemInput) error {
+	// An empty string clears query/unit (back to "use the name" / "any unit").
 	tag, err := db.Pool.Exec(ctx, `UPDATE items SET
-		name = COALESCE($3, name), preference = COALESCE($4, preference), quantity = COALESCE($5, quantity)
-		WHERE id = $1 AND user_id = $2`, itemID, userID, in.Name, in.Preference, in.Quantity)
+		name = COALESCE($3, name),
+		query = CASE WHEN $4::text IS NULL THEN query ELSE NULLIF($4, '') END,
+		unit = CASE WHEN $5::text IS NULL THEN unit ELSE NULLIF($5, '') END,
+		preference = COALESCE($6, preference), quantity = COALESCE($7, quantity)
+		WHERE id = $1 AND user_id = $2`, itemID, userID, in.Name, in.Query, in.Unit, in.Preference, in.Quantity)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return db.RefreshMatches(ctx, itemID)
 }
 
 func (db *DB) DeleteItem(ctx context.Context, userID, itemID int64) error {
@@ -145,16 +168,48 @@ func (db *DB) LinkProduct(ctx context.Context, userID, itemID, productID int64) 
 	if err := db.ownsItem(ctx, userID, itemID); err != nil {
 		return err
 	}
-	_, err := db.Pool.Exec(ctx, `INSERT INTO item_products (item_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, itemID, productID)
-	return err
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_exclusions WHERE item_id = $1 AND product_id = $2`, itemID, productID); err != nil {
+		return err
+	}
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO item_products (item_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, itemID, productID); err != nil {
+		return err
+	}
+	return db.RefreshMatches(ctx, itemID)
 }
 
 func (db *DB) UnlinkProduct(ctx context.Context, userID, itemID, productID int64) error {
 	if err := db.ownsItem(ctx, userID, itemID); err != nil {
 		return err
 	}
-	_, err := db.Pool.Exec(ctx, `DELETE FROM item_products WHERE item_id = $1 AND product_id = $2`, itemID, productID)
-	return err
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_products WHERE item_id = $1 AND product_id = $2`, itemID, productID); err != nil {
+		return err
+	}
+	return db.RefreshMatches(ctx, itemID)
+}
+
+// ExcludeProduct rejects a matched product for an item ("this is not what I mean").
+func (db *DB) ExcludeProduct(ctx context.Context, userID, itemID, productID int64) error {
+	if err := db.ownsItem(ctx, userID, itemID); err != nil {
+		return err
+	}
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_products WHERE item_id = $1 AND product_id = $2`, itemID, productID); err != nil {
+		return err
+	}
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO item_exclusions (item_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, itemID, productID); err != nil {
+		return err
+	}
+	return db.RefreshMatches(ctx, itemID)
+}
+
+// ClearExclusions brings back every product the user rejected for an item.
+func (db *DB) ClearExclusions(ctx context.Context, userID, itemID int64) error {
+	if err := db.ownsItem(ctx, userID, itemID); err != nil {
+		return err
+	}
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_exclusions WHERE item_id = $1`, itemID); err != nil {
+		return err
+	}
+	return db.RefreshMatches(ctx, itemID)
 }
 
 // Candidates returns products in other stores that could be equivalent to the item's products:

@@ -17,6 +17,14 @@ class ParseError(Exception):
     """The page did not contain the data we expected (layout change, block page...)."""
 
 
+class ProductGone(ParseError):
+    """The store no longer sells this product (404, or a "not found" page served with 200)."""
+
+
+class Blocked(Exception):
+    """The store refused the request with a bot check (e.g. a 403 challenge page)."""
+
+
 class Store(ABC):
     id: str
     name: str

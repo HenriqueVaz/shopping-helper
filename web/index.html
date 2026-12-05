@@ -19,9 +19,13 @@
 
   <main>
     <section id="tab-items">
+      <form id="add-form" class="add-form">
+        <textarea id="add-text" rows="2" placeholder="Adicione o que costuma comprar, um por linha (ex.: peito de frango, tomate cherry, manteiga)"></textarea>
+        <button type="submit" class="primary">Adicionar à lista</button>
+      </form>
       <div id="basket" class="basket"></div>
       <div id="items"></div>
-      <p class="empty" id="items-empty" hidden>Ainda não tem produtos. Use <b>Pesquisar</b> para adicionar os que compra habitualmente.</p>
+      <p class="empty" id="items-empty" hidden>A lista está vazia. Escreva acima o que costuma comprar.</p>
     </section>
 
     <section id="tab-promos" hidden>
@@ -50,22 +54,28 @@
     </form>
     <div class="dlg-edit">
       <label>Nome <input id="dlg-name"></label>
-      <label>Preferência
-        <select id="dlg-pref">
-          <option value="usual">Compra habitual</option>
-          <option value="preferred">Preferido</option>
-          <option value="liked">Gosto</option>
+      <label class="wide">Termos de pesquisa
+        <input id="dlg-query" placeholder="igual ao nome">
+      </label>
+      <label>Comparar por
+        <select id="dlg-unit">
+          <option value="">automático</option>
+          <option value="kg">€/kg</option>
+          <option value="l">€/L</option>
+          <option value="un">€/unidade</option>
         </select>
       </label>
       <label>Quantidade <input id="dlg-qty" type="number" min="1" step="1"></label>
-      <button id="dlg-save">Guardar</button>
-      <button id="dlg-delete" class="danger">Remover</button>
     </div>
-    <h3>Produtos equivalentes</h3>
+    <p class="hint">Todas as palavras têm de aparecer no nome do produto. Separe variantes com vírgula e exclua palavras com "-".
+      Ex.: <code>brocolos, broculos</code> · <code>tomate -cherry -frito -seco</code></p>
+    <div class="dlg-actions">
+      <button id="dlg-save" class="primary">Guardar</button>
+      <button id="dlg-reset" hidden>Repor excluídos</button>
+      <button id="dlg-delete" class="danger">Remover da lista</button>
+    </div>
+    <h3>Produtos encontrados</h3>
     <div id="dlg-products" class="list"></div>
-    <h3>Sugestões noutras lojas</h3>
-    <p class="hint">Mesmo código de barras, ou nome e tamanho parecidos. Adicione os que considera equivalentes.</p>
-    <div id="dlg-suggestions" class="list"></div>
   </dialog>
 
   <template id="product-card">

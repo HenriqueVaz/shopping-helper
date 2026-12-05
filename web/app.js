@@ -67,7 +67,28 @@ function showTab(name) {
   history.replaceState(null, "", `#${name}`);
 }
 
-// ---------- my items ----------
+// ---------- shopping list ----------
+
+const amount = (q, unit) => unit === "un" ? `${Math.round(q * 10) / 10} un`
+  : q < 1 ? `${Math.round(q * 1000)} ${unit === "kg" ? "g" : "ml"}` : `${Math.round(q * 100) / 100} ${UNIT[unit]}`;
+const storeName = (id) => stores[id]?.name || id;
+const storeTag = (id) => el("span", { class: `store ${id}` }, storeName(id));
+const compareText = (o) => o.compare_by === "unit_price"
+  ? `${eur.format(o.compare)}/${UNIT[o.product.latest.unit]}` : eur.format(o.compare);
+
+async function exclude(itemId, productId, reopen = false) {
+  await api(`/items/${itemId}/exclusions`, { method: "POST", body: { product_id: productId } });
+  if (reopen) openItem(itemId); else loadItems();
+}
+
+function offerLine(o, itemId) {
+  const p = o.product;
+  return el("div", {},
+    el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.name), " ",
+    el("span", { class: "muted" }, `${eur.format(p.latest.price)} · ${compareText(o)}`),
+    p.latest.on_promo ? el("span", { class: "badge" }, p.latest.promo_label || "promo") : null,
+    el("button", { class: "x", title: "Não é isto: excluir este produto", onclick: () => exclude(itemId, p.id) }, "✕"));
+}
 
 async function loadItems() {
   const [items, basket] = await Promise.all([api("/items"), api("/basket")]);
@@ -76,23 +97,34 @@ async function loadItems() {
   $("#items-empty").hidden = items.length > 0;
   renderBasket(basket);
   for (const c of items) {
-    const rows = c.by_store.map((sb, i) =>
-      el("tr", { class: i === 0 ? "cheapest" : "" },
-        el("td", {}, el("span", { class: `store ${sb.store_id}` }, stores[sb.store_id]?.name || sb.store_id), " ",
-          el("a", { href: sb.offer.product.url, target: "_blank", rel: "noopener", class: "muted" }, sb.offer.product.name)),
-        el("td", {}, ...priceNodes(sb.offer.product)),
-        el("td", {}, c.item.quantity > 1 ? `${c.item.quantity}× = ${eur.format(sb.total)}` : "")));
-    const missing = c.item.products.length === 0
-      ? el("p", { class: "muted" }, "Sem produtos ligados.")
-      : c.by_store.length === 0 ? el("p", { class: "muted" }, "Ainda sem preços. Aparecem depois do próximo scrape diário.") : null;
+    const it = c.item;
+    const rows = c.by_store.map((sb, i) => {
+      const p = sb.offer.product;
+      return el("tr", { class: i === 0 ? "cheapest" : "" },
+        el("td", {}, storeTag(sb.store_id), " ",
+          el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.name),
+          el("button", { class: "x", title: "Não é isto: excluir este produto", onclick: () => exclude(it.id, p.id) }, "✕"),
+          sb.alternatives.length ? el("details", { class: "alts" },
+            el("summary", {}, `mais ${sb.matches - 1} opç${sb.matches - 1 === 1 ? "ão" : "ões"}`),
+            ...sb.alternatives.map((o) => offerLine(o, it.id))) : null),
+        el("td", {}, ...priceNodes(p)),
+        el("td", { class: "muted" }, c.ref_amount
+          ? `${eur.format(sb.total)} por ${amount(c.ref_amount * it.quantity, c.unit)}`
+          : it.quantity > 1 ? `${it.quantity}× = ${eur.format(sb.total)}` : ""));
+    });
+    const notes = [];
+    if (!it.products.length) notes.push("Nenhum produto encontrado. Experimente outros termos de pesquisa (ex.: outra grafia).");
+    else if (!rows.length) notes.push("A obter preços… aparecem dentro de ~10 minutos.");
+    else if (c.unpriced) notes.push(`${c.unpriced} produto(s) ainda sem preço.`);
     box.append(el("div", { class: "item" },
       el("div", { class: "item-head" },
-        el("h3", {}, c.item.name),
+        el("h3", {}, it.name),
         el("span", { class: "muted" },
-          c.compare_by === "unit_price" ? "comparado por preço/unidade" : "comparado por preço",
-          c.savings ? ` · poupa ${eur.format(c.savings)}` : ""),
-        el("button", { onclick: () => openItem(c.item.id) }, "Editar / equivalentes")),
-      missing,
+          it.query ? `pesquisa: ${it.query} · ` : "",
+          !rows.length ? "" : c.compare_by === "unit_price" ? `comparado em €/${UNIT[c.unit]}` : "comparado por preço",
+          c.savings_pct ? ` · até ${c.savings_pct}% mais barato` : ""),
+        el("button", { onclick: () => openItem(it.id) }, "Ajustar")),
+      ...notes.map((n) => el("p", { class: "muted" }, n)),
       rows.length ? el("table", {}, el("tbody", {}, rows)) : null));
   }
 }
@@ -100,13 +132,15 @@ async function loadItems() {
 function renderBasket(b) {
   const box = $("#basket");
   box.replaceChildren();
-  if (!b.items) return;
-  box.append(el("div", { class: "tile best" }, el("span", { class: "muted" }, "Melhor combinação"), el("b", {}, eur.format(b.best_mix))));
+  if (!b.items || !b.stores.length) return;
+  box.append(el("div", { class: "tile best" }, el("span", { class: "muted" }, "Melhor combinação"),
+    el("b", {}, eur.format(b.best_mix)), el("span", { class: "muted" }, "o mais barato de cada item")));
   for (const s of b.stores) {
     box.append(el("div", { class: "tile" },
-      el("span", { class: `store ${s.store_id}` }, stores[s.store_id]?.name || s.store_id),
-      el("b", {}, eur.format(s.total)),
-      s.missing ? el("span", { class: "muted" }, `faltam ${s.missing} de ${b.items}`) : el("span", { class: "muted" }, "cabaz completo")));
+      storeTag(s.store_id),
+      el("b", {}, `${s.cheapest} de ${b.items}`),
+      el("span", { class: "muted" }, "mais baratos aqui"),
+      el("span", { class: "muted" }, s.missing ? `${eur.format(s.total)} · faltam ${s.missing}` : `${eur.format(s.total)} · tem tudo`)));
   }
 }
 
@@ -114,31 +148,53 @@ async function openItem(id) {
   const items = await api("/items");
   const c = items.find((x) => x.item.id === id);
   if (!c) return;
-  currentItem = c.item;
-  $("#dlg-title").textContent = c.item.name;
-  $("#dlg-name").value = c.item.name;
-  $("#dlg-pref").value = c.item.preference;
-  $("#dlg-qty").value = c.item.quantity;
-  $("#dlg-products").replaceChildren(...c.item.products.map((p) =>
-    productCard(p, [el("button", { onclick: async () => { await api(`/items/${id}/products/${p.id}`, { method: "DELETE" }); openItem(id); } }, "Remover")])));
-  $("#dlg-suggestions").replaceChildren(el("p", { class: "muted" }, "A procurar…"));
+  const it = (currentItem = c.item);
+  $("#dlg-title").textContent = it.name;
+  $("#dlg-name").value = it.name;
+  $("#dlg-query").value = it.query || "";
+  $("#dlg-unit").value = it.unit || "";
+  $("#dlg-qty").value = it.quantity;
+  $("#dlg-reset").hidden = !it.excluded;
+  $("#dlg-reset").textContent = `Repor excluídos (${it.excluded})`;
+  const groups = {};
+  for (const p of it.products) (groups[p.store_id] ||= []).push(p);
+  const box = $("#dlg-products");
+  box.replaceChildren();
+  if (!it.products.length) box.append(el("p", { class: "muted" }, "Nenhum produto encontrado com estes termos."));
+  for (const [sid, ps] of Object.entries(groups)) {
+    box.append(el("div", { class: "store-group" }, el("h4", {}, storeTag(sid), el("span", { class: "muted" }, ` ${ps.length}`)),
+      ...ps.map((p) => el("div", { class: "row" },
+        el("span", {}, el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.name), p.pinned ? el("span", { class: "muted" }, " · fixado") : null),
+        el("span", {}, ...priceNodes(p),
+          el("button", { class: "x", title: "Não é isto", onclick: () => exclude(id, p.id, true) }, "✕"))))));
+  }
   if (!$("#item-dialog").open) $("#item-dialog").showModal();
-  const sugg = await api(`/items/${id}/suggestions`);
-  $("#dlg-suggestions").replaceChildren(...(sugg.length ? sugg.map((p) =>
-    productCard(p, [el("button", { class: "primary", onclick: async () => { await api(`/items/${id}/products`, { method: "POST", body: { product_id: p.id } }); openItem(id); } }, "É equivalente")]))
-    : [el("p", { class: "muted" }, "Sem sugestões. Pesquise e adicione manualmente.")]));
 }
 
 $("#item-dialog").addEventListener("close", () => { currentItem = null; loadItems(); });
 $("#dlg-save").addEventListener("click", async () => {
   if (!currentItem) return;
-  await api(`/items/${currentItem.id}`, { method: "PATCH", body: { name: $("#dlg-name").value, preference: $("#dlg-pref").value, quantity: Number($("#dlg-qty").value) } });
-  $("#dlg-title").textContent = $("#dlg-name").value;
+  await api(`/items/${currentItem.id}`, { method: "PATCH", body: {
+    name: $("#dlg-name").value, query: $("#dlg-query").value, unit: $("#dlg-unit").value, quantity: Number($("#dlg-qty").value) } });
+  openItem(currentItem.id);
+});
+$("#dlg-reset").addEventListener("click", async () => {
+  if (!currentItem) return;
+  await api(`/items/${currentItem.id}/exclusions`, { method: "DELETE" });
+  openItem(currentItem.id);
 });
 $("#dlg-delete").addEventListener("click", async () => {
   if (!currentItem) return;
   await api(`/items/${currentItem.id}`, { method: "DELETE" });
   $("#item-dialog").close();
+});
+$("#add-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const text = $("#add-text").value.trim();
+  if (!text) return;
+  await api("/items/bulk", { method: "POST", body: { text } });
+  $("#add-text").value = "";
+  loadItems();
 });
 
 // ---------- search & add ----------
@@ -153,18 +209,18 @@ async function search(ev) {
   const box = $("#results");
   if (!results.length) { box.replaceChildren(el("p", { class: "empty" }, "Nada encontrado.")); return; }
   box.replaceChildren(...results.map((p) => {
-    const pick = el("select", {}, el("option", { value: "" }, "Adicionar a…"),
+    const pick = el("select", {}, el("option", { value: "" }, "Fixar no item…"),
       ...items.map((c) => el("option", { value: c.item.id }, c.item.name)));
     pick.addEventListener("change", async () => {
       if (!pick.value) return;
       await api(`/items/${pick.value}/products`, { method: "POST", body: { product_id: p.id } });
-      pick.replaceWith(el("span", { class: "muted" }, "adicionado ✓"));
+      pick.replaceWith(el("span", { class: "muted" }, "fixado ✓"));
     });
     const add = el("button", { class: "primary", onclick: async () => {
       const created = await api("/items", { method: "POST", body: { name: cleanName(p.name), product_ids: [p.id] } });
       showTab("items");
       openItem(created.item.id);
-    } }, "Novo favorito");
+    } }, "Novo item só com este");
     return productCard(p, items.length ? [add, pick] : [add]);
   }));
 }
