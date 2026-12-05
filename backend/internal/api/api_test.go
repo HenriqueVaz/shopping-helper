@@ -197,3 +197,82 @@ func TestShoppingListItems(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestManualPrices(t *testing.T) {
+	db, h := setup(t)
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO products (store_id, store_sku, url, name, quantity, unit) VALUES
+		 ('auchan', '20', 'https://a/20', 'Tomate rama kg', 1, 'kg');
+		INSERT INTO prices (product_id, price, unit_price, unit)
+		SELECT id, 2.49, 2.49, 'kg' FROM products WHERE store_sku = '20';
+		INSERT INTO items (user_id, name, unit) VALUES (1, 'Tomate', 'kg'), (1, 'Tomate cherry', 'kg');
+		SELECT refresh_all_item_matches();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var items []comparison
+	call(t, h, "GET", "/api/items", nil, &items)
+	var tomate, cherry int64
+	for _, c := range items {
+		if c.Item.Name == "Tomate" {
+			tomate = c.Item.ID
+		} else if c.Item.Name == "Tomate cherry" {
+			cherry = c.Item.ID
+		}
+	}
+
+	var c comparison
+	// loose tomatoes seen at Continente for 1.99/kg
+	if code := call(t, h, "POST", "/api/items/"+itoa(tomate)+"/manual-prices",
+		map[string]any{"store_id": "continente", "price": 1.99, "unit": "kg", "per_unit": true}, &c); code != 200 {
+		t.Fatalf("manual price: %d", code)
+	}
+	if c.Cheapest == nil || c.Cheapest.Product.StoreID != "continente" || !c.Cheapest.Product.Manual || c.Cheapest.Compare != 1.99 {
+		t.Fatalf("cheapest after manual price: %+v", c.Cheapest)
+	}
+	if c.Cheapest.Product.Name != "Tomate" || len(c.ByStore) != 2 {
+		t.Fatalf("manual product: %+v / %+v", c.Cheapest.Product, c.ByStore)
+	}
+	// a pack: 500 g for 1.30 -> 2.60/kg; replaces the earlier price for the same store
+	call(t, h, "POST", "/api/items/"+itoa(tomate)+"/manual-prices",
+		map[string]any{"store_id": "continente", "name": "Tomate 500g", "price": 1.30, "quantity": 0.5, "unit": "kg"}, &c)
+	if c.Cheapest.Product.StoreID != "auchan" || c.ByStore[1].StoreID != "continente" || len(c.Item.Products) != 2 {
+		t.Fatalf("after second manual price: %+v", c)
+	}
+	// manual products never match other items by name
+	var other comparison
+	call(t, h, "GET", "/api/items", nil, &items)
+	for _, x := range items {
+		if x.Item.ID == cherry {
+			other = x
+		}
+	}
+	for _, p := range other.Item.Products {
+		if p.Manual {
+			t.Fatalf("manual product leaked into another item: %+v", p)
+		}
+	}
+	// "not this" on a manual price removes it
+	var manualID int64
+	for _, p := range c.Item.Products {
+		if p.Manual {
+			manualID = p.ID
+		}
+	}
+	call(t, h, "POST", "/api/items/"+itoa(tomate)+"/exclusions", map[string]any{"product_id": manualID}, &c)
+	if len(c.Item.Products) != 1 || c.Item.Products[0].Manual {
+		t.Fatalf("manual price not removed: %+v", c.Item.Products)
+	}
+
+	for _, bad := range []map[string]any{
+		{"store_id": "nope", "price": 1},
+		{"store_id": "continente", "price": 0},
+		{"store_id": "continente", "price": 1, "per_unit": true},
+		{"store_id": "continente", "price": 1, "quantity": 0.5, "unit": "g"},
+	} {
+		if code := call(t, h, "POST", "/api/items/"+itoa(tomate)+"/manual-prices", bad, nil); code != 400 {
+			t.Fatalf("%v: got %d", bad, code)
+		}
+	}
+}

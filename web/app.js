@@ -34,6 +34,7 @@ function priceNodes(p) {
   if (!l) return [el("span", { class: "muted" }, "sem preço ainda (atualiza no próximo scrape diário)")];
   if (!l.available || l.price == null) return [el("span", { class: "muted" }, "indisponível")];
   const out = [el("span", { class: "price" }, eur.format(l.price))];
+  if (p.manual) out.push(el("span", { class: "badge manual", title: "Preço inserido à mão" }, `à mão · ${new Date(l.scraped_at).toLocaleDateString("pt-PT")}`));
   if (l.regular_price) out.push(el("span", { class: "was" }, eur.format(l.regular_price)));
   if (l.on_promo) out.push(el("span", { class: "badge" }, l.promo_label || "promo"));
   if (l.unit_price && l.unit) out.push(el("span", { class: "unit" }, `${eur.format(l.unit_price)}/${UNIT[l.unit]}`));
@@ -123,6 +124,7 @@ async function loadItems() {
           it.query ? `pesquisa: ${it.query} · ` : "",
           !rows.length ? "" : c.compare_by === "unit_price" ? `comparado em €/${UNIT[c.unit]}` : "comparado por preço",
           c.savings_pct ? ` · até ${c.savings_pct}% mais barato` : ""),
+        el("button", { onclick: () => openManual(it) }, "+ Preço à mão"),
         el("button", { onclick: () => openItem(it.id) }, "Ajustar")),
       ...notes.map((n) => el("p", { class: "muted" }, n)),
       rows.length ? el("table", {}, el("tbody", {}, rows)) : null));
@@ -194,6 +196,48 @@ $("#add-form").addEventListener("submit", async (ev) => {
   if (!text) return;
   await api("/items/bulk", { method: "POST", body: { text } });
   $("#add-text").value = "";
+  loadItems();
+});
+
+// ---------- manual prices ----------
+
+let manualItem = null;
+
+function openManual(it) {
+  manualItem = it;
+  $("#man-title").textContent = `Preço visto na loja: ${it.name}`;
+  $("#man-store").replaceChildren(...Object.values(stores).map((s) => el("option", { value: s.id }, s.name)));
+  if (stores.continente) $("#man-store").value = "continente"; // the store we can't read automatically
+  $("#man-name").value = "";
+  $("#man-name").placeholder = it.name;
+  $("#man-price").value = "";
+  $("#man-size").value = "";
+  $("#man-mode").value = it.unit && it.unit !== "un" ? it.unit : "pack";
+  syncManualMode();
+  $("#manual-dialog").showModal();
+}
+
+function syncManualMode() {
+  $("#man-size-wrap").hidden = $("#man-mode").value !== "pack";
+}
+$("#man-mode").addEventListener("change", syncManualMode);
+
+$("#man-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!manualItem) return;
+  const body = { store_id: $("#man-store").value, name: $("#man-name").value.trim(), price: Number($("#man-price").value) };
+  const mode = $("#man-mode").value;
+  if (mode !== "pack") {
+    Object.assign(body, { unit: mode, per_unit: true });
+  } else if ($("#man-size").value) {
+    const size = Number($("#man-size").value);
+    const u = $("#man-size-unit").value;
+    const conv = { g: [size / 1000, "kg"], kg: [size, "kg"], ml: [size / 1000, "l"], l: [size, "l"], un: [size, "un"] }[u];
+    Object.assign(body, { quantity: conv[0], unit: conv[1] });
+  }
+  await api(`/items/${manualItem.id}/manual-prices`, { method: "POST", body });
+  $("#manual-dialog").close();
+  manualItem = null;
   loadItems();
 });
 
