@@ -111,6 +111,8 @@ type Product struct {
 	Unit      *string  `json:"unit,omitempty"`
 	Latest    *Price   `json:"latest,omitempty"`
 	Score     float64  `json:"score,omitempty"` // search / suggestion relevance
+	Rank      int      `json:"rank,omitempty"`  // position among an item's matches in its store
+	Pinned    bool     `json:"pinned,omitempty"`
 	MatchedBy string   `json:"matched_by,omitempty"`
 }
 

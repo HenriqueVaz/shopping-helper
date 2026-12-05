@@ -33,3 +33,4 @@ INSERT INTO item_products (item_id, product_id) VALUES (1, 1), (1, 2), (1, 3), (
 INSERT INTO scrape_runs (store_id, kind, finished_at, ok_count, error_count) VALUES
  ('continente', 'prices', now(), 3, 0), ('pingodoce', 'prices', now(), 3, 0),
  ('auchan', 'prices', now(), 2, 0), ('lidl', 'prices', now(), 1, 0);
+SELECT refresh_all_item_matches();

@@ -12,14 +12,15 @@ from shopping_scraper.stores import STORES
 
 pytestmark = pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL not set")
 FIX = Path(__file__).parent / "fixtures"
-MIGRATION = Path(__file__).parents[2] / "db" / "migrations" / "001_init.sql"
+MIGRATIONS = sorted((Path(__file__).parents[2] / "db" / "migrations").glob("*.sql"))
 
 
 @pytest.fixture
 def conn():
     c = db.connect()
     with c.cursor() as cur:
-        cur.execute(MIGRATION.read_text())
+        for m in MIGRATIONS:
+            cur.execute(m.read_text())
         cur.execute("TRUNCATE products, prices, items, item_products, scrape_runs RESTART IDENTITY CASCADE")
     c.commit()
     yield c
@@ -99,3 +100,23 @@ def test_scheduler_prices_new_favourite_right_away(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT price FROM latest_prices")
         assert cur.fetchone() == (Decimal("3.79"),)
+
+
+def test_shopping_list_item_matches_drive_tracking(conn):
+    from shopping_scraper.models import CatalogueEntry as CE
+
+    db.upsert_catalogue(conn, [
+        CE("continente", "1", "https://www.continente.pt/produto/tomate-chucha-continente-1.html", "Tomate chucha continente"),
+        CE("continente", "2", "https://www.continente.pt/produto/tomate-frito-guloso-2.html", "Tomate frito guloso"),
+        CE("continente", "3", "https://www.continente.pt/produto/leite-mimosa-3.html", "Leite mimosa"),
+        CE("auchan", "4", "https://www.auchan.pt/pt/beleza-e-higiene/rosto/mascara-tomate/4.html", "Mascara tomate"),
+    ])
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO items (user_id, name, query) VALUES (1, 'Tomate', 'tomate -frito')")
+    conn.commit()
+    assert db.refresh_item_matches(conn) == 1
+    assert [url for _, url in db.tracked_products(conn, "continente")] == [
+        "https://www.continente.pt/produto/tomate-chucha-continente-1.html"
+    ]
+    assert db.tracked_products(conn, "auchan") == []  # non-food URL is never matched
+    assert len(db.tracked_unscraped(conn, "continente")) == 1

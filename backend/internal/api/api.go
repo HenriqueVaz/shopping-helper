@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/HenriqueVaz/shopping-helper/backend/internal/match"
@@ -40,6 +41,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/items/{id}/products", s.linkProduct)
 	mux.HandleFunc("DELETE /api/items/{id}/products/{pid}", s.unlinkProduct)
 	mux.HandleFunc("GET /api/items/{id}/suggestions", s.suggestions)
+	mux.HandleFunc("POST /api/items/{id}/exclusions", s.excludeProduct)
+	mux.HandleFunc("DELETE /api/items/{id}/exclusions", s.clearExclusions)
+	mux.HandleFunc("POST /api/items/bulk", s.bulkCreate)
 	mux.HandleFunc("GET /api/basket", s.basket)
 	mux.HandleFunc("GET /api/promotions", s.promotions)
 	if s.WebDir != "" {
@@ -250,6 +254,90 @@ func (s *Server) unlinkProduct(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) excludeProduct(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		ProductID int64 `json:"product_id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.ProductID <= 0 {
+		writeError(w, http.StatusBadRequest, "product_id is required")
+		return
+	}
+	if err := s.DB.ExcludeProduct(r.Context(), userID(r), id, in.ProductID); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.writeItem(w, r, id, http.StatusOK)
+}
+
+func (s *Server) clearExclusions(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := s.DB.ClearExclusions(r.Context(), userID(r), id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.writeItem(w, r, id, http.StatusOK)
+}
+
+// bulkCreate adds one item per line (or per entry of "names"), e.g. a pasted shopping list.
+// Lines may start with "-", "*" or "•"; blank lines and names already on the list are skipped.
+func (s *Server) bulkCreate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text  string   `json:"text"`
+		Names []string `json:"names"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	names := append([]string{}, in.Names...)
+	for _, line := range strings.Split(in.Text, "\n") {
+		names = append(names, line)
+	}
+	existing, err := s.DB.Items(r.Context(), userID(r))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	have := map[string]bool{}
+	for _, it := range existing {
+		have[strings.ToLower(it.Name)] = true
+	}
+	created := []int64{}
+	for _, n := range names {
+		n = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(n), "-*•·"))
+		if n == "" || len(n) > 120 || have[strings.ToLower(n)] {
+			continue
+		}
+		have[strings.ToLower(n)] = true
+		name := n
+		id, err := s.DB.CreateItem(r.Context(), userID(r), store.ItemInput{Name: &name})
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		created = append(created, id)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"created": created})
+}
+
+func (s *Server) writeItem(w http.ResponseWriter, r *http.Request, id int64, status int) {
+	it, err := s.DB.Item(r.Context(), userID(r), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, status, match.Compare(it))
+}
+
 func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r, "id")
 	if !ok {
@@ -294,6 +382,18 @@ func validItem(w http.ResponseWriter, in store.ItemInput) bool {
 			writeError(w, http.StatusBadRequest, "preference must be usual, liked or preferred")
 			return false
 		}
+	}
+	if in.Unit != nil {
+		switch *in.Unit {
+		case "", "kg", "l", "un":
+		default:
+			writeError(w, http.StatusBadRequest, "unit must be kg, l, un or empty")
+			return false
+		}
+	}
+	if in.Query != nil && len(*in.Query) > 500 {
+		writeError(w, http.StatusBadRequest, "query is too long")
+		return false
 	}
 	if in.Quantity != nil && *in.Quantity < 1 {
 		writeError(w, http.StatusBadRequest, "quantity must be at least 1")

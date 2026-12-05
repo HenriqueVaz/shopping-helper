@@ -1,4 +1,4 @@
-// Package match decides which equivalent product is cheapest and ranks equivalence suggestions.
+// Package match decides which matched product is cheapest for a shopping-list item, per store and overall.
 package match
 
 import (
@@ -10,90 +10,129 @@ import (
 
 // Offer is one product of an item with the figure used to compare it.
 type Offer struct {
-	Product   store.Product `json:"product"`
-	Compare   float64       `json:"compare"`    // value used for ranking (unit price or shelf price)
-	CompareBy string        `json:"compare_by"` // "unit_price" or "price"
+	Product    store.Product `json:"product"`
+	Compare    float64       `json:"compare"`    // value used for ranking (unit price or shelf price)
+	CompareBy  string        `json:"compare_by"` // "unit_price" or "price"
+	Comparable bool          `json:"comparable"` // false when sold in another unit than the item's comparison unit
 }
 
 type StoreBest struct {
-	StoreID string  `json:"store_id"`
-	Offer   Offer   `json:"offer"`
-	Total   float64 `json:"total"` // price x item quantity
+	StoreID      string  `json:"store_id"`
+	Offer        Offer   `json:"offer"`
+	Total        float64 `json:"total"`        // pack price x item quantity
+	Alternatives []Offer `json:"alternatives"` // next cheapest matches in the same store
+	Matches      int     `json:"matches"`      // matched products with a comparable price in this store
 }
 
 type Comparison struct {
-	Item      store.Item  `json:"item"`
-	Cheapest  *Offer      `json:"cheapest"`
-	ByStore   []StoreBest `json:"by_store"`
-	CompareBy string      `json:"compare_by"`
-	Savings   *float64    `json:"savings,omitempty"` // cheapest vs most expensive store, for the item quantity
+	Item       store.Item  `json:"item"`
+	Cheapest   *Offer      `json:"cheapest"`
+	ByStore    []StoreBest `json:"by_store"`
+	CompareBy  string      `json:"compare_by"`
+	Unit       string      `json:"unit,omitempty"`        // unit of the unit price comparison (kg, l, un)
+	Savings    *float64    `json:"savings,omitempty"`     // cheapest vs dearest store, for the item quantity (price mode)
+	SavingsPct *float64    `json:"savings_pct,omitempty"` // cheapest vs dearest store best, in percent
+	Unpriced   int         `json:"unpriced"`              // matched products still waiting for a price
 }
 
-// Compare picks the cheapest equivalent. When every priced product has a unit price in the same unit,
-// it compares price per kg/l/un ("cheapest equivalent"); otherwise it falls back to shelf price.
+const maxAlternatives = 4
+
+// Compare ranks an item's matched products. Products are compared by price per kg / l / un in the
+// item's unit, or else the unit most of its priced matches use; products in other units are kept but
+// not ranked against them. Without any unit prices it falls back to the shelf price.
 func Compare(it store.Item) Comparison {
+	c := Comparison{Item: it, ByStore: []StoreBest{}, CompareBy: "price"}
 	priced := []store.Product{}
 	for _, p := range it.Products {
 		if p.Latest != nil && p.Latest.Available && p.Latest.Price != nil {
 			priced = append(priced, p)
+		} else {
+			c.Unpriced++
 		}
 	}
-	by := "price"
-	if len(priced) > 0 {
-		by = "unit_price"
-		var unit string
+	if len(priced) == 0 {
+		return c
+	}
+
+	unit := ""
+	if it.Unit != nil {
+		unit = *it.Unit
+	} else {
+		counts := map[string]int{}
 		for _, p := range priced {
-			if p.Latest.UnitPrice == nil || p.Latest.Unit == nil {
-				by = "price"
-				break
+			if p.Latest.UnitPrice != nil && p.Latest.Unit != nil {
+				counts[*p.Latest.Unit]++
 			}
-			if unit == "" {
-				unit = *p.Latest.Unit
-			} else if unit != *p.Latest.Unit {
-				by = "price"
-				break
+		}
+		best := 0
+		for _, u := range []string{"kg", "l", "un"} { // fixed order keeps ties deterministic
+			if counts[u] > best {
+				unit, best = u, counts[u]
 			}
 		}
 	}
+	if unit != "" {
+		c.CompareBy, c.Unit = "unit_price", unit
+	}
+
 	offers := make([]Offer, 0, len(priced))
 	for _, p := range priced {
-		v := *p.Latest.Price
-		if by == "unit_price" {
-			v = *p.Latest.UnitPrice
+		o := Offer{Product: p, Compare: *p.Latest.Price, CompareBy: "price", Comparable: c.CompareBy == "price"}
+		if c.CompareBy == "unit_price" && p.Latest.UnitPrice != nil && p.Latest.Unit != nil && *p.Latest.Unit == unit {
+			o.Compare, o.CompareBy, o.Comparable = *p.Latest.UnitPrice, "unit_price", true
 		}
-		offers = append(offers, Offer{Product: p, Compare: v, CompareBy: by})
+		offers = append(offers, o)
 	}
-	sort.SliceStable(offers, func(i, j int) bool { return offers[i].Compare < offers[j].Compare })
-
-	c := Comparison{Item: it, CompareBy: by, ByStore: []StoreBest{}}
-	if len(offers) == 0 {
+	sort.SliceStable(offers, func(i, j int) bool {
+		if offers[i].Comparable != offers[j].Comparable {
+			return offers[i].Comparable
+		}
+		return offers[i].Compare < offers[j].Compare
+	})
+	if !offers[0].Comparable {
 		return c
 	}
 	c.Cheapest = &offers[0]
-	seen := map[string]bool{}
+
+	idx := map[string]int{}
 	for _, o := range offers {
-		if seen[o.Product.StoreID] {
+		if !o.Comparable {
 			continue
 		}
-		seen[o.Product.StoreID] = true
-		c.ByStore = append(c.ByStore, StoreBest{
-			StoreID: o.Product.StoreID,
-			Offer:   o,
-			Total:   round2(*o.Product.Latest.Price * float64(it.Quantity)),
-		})
+		i, seen := idx[o.Product.StoreID]
+		if !seen {
+			idx[o.Product.StoreID] = len(c.ByStore)
+			c.ByStore = append(c.ByStore, StoreBest{
+				StoreID:      o.Product.StoreID,
+				Offer:        o,
+				Total:        round2(*o.Product.Latest.Price * float64(it.Quantity)),
+				Alternatives: []Offer{},
+				Matches:      1,
+			})
+			continue
+		}
+		sb := &c.ByStore[i]
+		sb.Matches++
+		if len(sb.Alternatives) < maxAlternatives {
+			sb.Alternatives = append(sb.Alternatives, o)
+		}
 	}
 	if len(c.ByStore) > 1 {
-		lo, hi := math.Inf(1), math.Inf(-1)
-		for _, sb := range c.ByStore {
-			lo, hi = math.Min(lo, sb.Total), math.Max(hi, sb.Total)
+		lo, hi := c.ByStore[0].Offer.Compare, c.ByStore[len(c.ByStore)-1].Offer.Compare
+		if hi > 0 {
+			pct := math.Round((hi-lo)/hi*1000) / 10
+			c.SavingsPct = &pct
 		}
-		s := round2(hi - lo)
-		c.Savings = &s
+		if c.CompareBy == "price" {
+			s := round2((hi - lo) * float64(it.Quantity))
+			c.Savings = &s
+		}
 	}
 	return c
 }
 
-// Basket totals the cheapest option per store across all items, plus the best mix across stores.
+// Basket totals the cheapest match per store across all items (one pack x quantity each),
+// plus the best mix across stores.
 type Basket struct {
 	Stores  []BasketStore `json:"stores"`
 	BestMix float64       `json:"best_mix"`
@@ -101,10 +140,11 @@ type Basket struct {
 }
 
 type BasketStore struct {
-	StoreID string  `json:"store_id"`
-	Total   float64 `json:"total"`
-	Covered int     `json:"covered"` // how many items this store has a price for
-	Missing int     `json:"missing"`
+	StoreID  string  `json:"store_id"`
+	Total    float64 `json:"total"`
+	Covered  int     `json:"covered"` // how many items this store has a price for
+	Missing  int     `json:"missing"`
+	Cheapest int     `json:"cheapest"` // how many items are cheapest here
 }
 
 func BuildBasket(cs []Comparison) Basket {
@@ -114,7 +154,7 @@ func BuildBasket(cs []Comparison) Basket {
 		if c.Cheapest != nil {
 			b.BestMix += *c.Cheapest.Product.Latest.Price * float64(c.Item.Quantity)
 		}
-		for _, sb := range c.ByStore {
+		for i, sb := range c.ByStore {
 			t := totals[sb.StoreID]
 			if t == nil {
 				t = &BasketStore{StoreID: sb.StoreID}
@@ -122,6 +162,9 @@ func BuildBasket(cs []Comparison) Basket {
 			}
 			t.Total += sb.Total
 			t.Covered++
+			if i == 0 {
+				t.Cheapest++
+			}
 		}
 	}
 	for _, t := range totals {
@@ -130,8 +173,8 @@ func BuildBasket(cs []Comparison) Basket {
 		b.Stores = append(b.Stores, *t)
 	}
 	sort.Slice(b.Stores, func(i, j int) bool {
-		if b.Stores[i].Covered != b.Stores[j].Covered {
-			return b.Stores[i].Covered > b.Stores[j].Covered
+		if b.Stores[i].Cheapest != b.Stores[j].Cheapest {
+			return b.Stores[i].Cheapest > b.Stores[j].Cheapest
 		}
 		return b.Stores[i].Total < b.Stores[j].Total
 	})
@@ -148,14 +191,12 @@ func RankSuggestions(it store.Item, cands []store.Product, limit int) []store.Pr
 			c.Score = 2
 			continue
 		}
-		best := 0.0
 		for _, p := range it.Products {
 			if sizeClose(p, *c) {
-				best = 0.25
+				c.Score += 0.25
 				break
 			}
 		}
-		c.Score += best
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].Score > cands[j].Score })
 	if len(cands) > limit {

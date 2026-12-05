@@ -47,6 +47,8 @@ def cmd_index_conn(conn, fetcher: Fetcher, stores) -> int:
             failed += 1
             db.finish_run(conn, run, 0, 1, repr(exc)[:500])
             log.exception("%s: index failed", store.id)
+    n = db.refresh_item_matches(conn)
+    log.info("re-matched shopping-list items: %d matches", n)
     return failed
 
 
@@ -98,6 +100,9 @@ def run_prices(conn, fetcher: Fetcher, stores, backfill: int = 0, only_new: bool
         log.info("%s: %d prices saved, %d errors (of %d)", store.id, ok, errors, len(targets))
         if targets and errors > len(targets) / 2:
             unhealthy += 1
+        if ok:
+            # scraped pages add categories and sizes, which can change what matches an item
+            db.refresh_item_matches(conn)
     return unhealthy
 
 

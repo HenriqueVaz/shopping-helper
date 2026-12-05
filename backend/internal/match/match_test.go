@@ -39,16 +39,53 @@ func TestCompareUsesUnitPriceForEquivalents(t *testing.T) {
 	}
 }
 
-func TestCompareFallsBackToPriceWhenUnitsDiffer(t *testing.T) {
+func TestCompareUsesDominantUnitAndKeepsOthersAside(t *testing.T) {
+	// garlic: most matches sold per kg; a jar priced only per unit can't be ranked against them
 	it := store.Item{Quantity: 1, Products: []store.Product{
 		prod("continente", 2.00, 8.0, "kg"),
+		prod("auchan", 1.00, 4.0, "kg"),
+		prod("auchan", 0.80, 5.0, "kg"),
+		prod("pingodoce", 0.50, 0.5, "un"),
 		prod("lidl", 1.50, 0, ""),
 	}}
+	c := Compare(it)
+	if c.CompareBy != "unit_price" || c.Unit != "kg" {
+		t.Fatalf("got %s / %s", c.CompareBy, c.Unit)
+	}
+	if c.Cheapest.Product.StoreID != "auchan" || c.Cheapest.Compare != 4 {
+		t.Fatalf("cheapest = %+v", c.Cheapest)
+	}
+	if len(c.ByStore) != 2 || c.ByStore[1].StoreID != "continente" {
+		t.Fatalf("by_store = %+v", c.ByStore)
+	}
+	if c.ByStore[0].Matches != 2 || len(c.ByStore[0].Alternatives) != 1 || c.ByStore[0].Alternatives[0].Compare != 5 {
+		t.Fatalf("auchan alternatives = %+v", c.ByStore[0])
+	}
+	if c.SavingsPct == nil || *c.SavingsPct != 50 {
+		t.Fatalf("savings pct = %v", c.SavingsPct)
+	}
+}
+
+func TestCompareItemUnitOverridesMajority(t *testing.T) {
+	un := "un"
+	it := store.Item{Quantity: 1, Unit: &un, Products: []store.Product{
+		prod("continente", 2.00, 8.0, "kg"),
+		prod("auchan", 1.00, 4.0, "kg"),
+		prod("pingodoce", 0.50, 0.5, "un"),
+	}}
+	c := Compare(it)
+	if c.Unit != "un" || c.Cheapest.Product.StoreID != "pingodoce" || len(c.ByStore) != 1 {
+		t.Fatalf("got %+v", c)
+	}
+}
+
+func TestCompareFallsBackToPriceWithoutUnitPrices(t *testing.T) {
+	it := store.Item{Quantity: 2, Products: []store.Product{prod("continente", 2.00, 0, ""), prod("lidl", 1.50, 0, "")}}
 	c := Compare(it)
 	if c.CompareBy != "price" || c.Cheapest.Product.StoreID != "lidl" {
 		t.Fatalf("got %s / %s", c.CompareBy, c.Cheapest.Product.StoreID)
 	}
-	if c.Savings == nil || *c.Savings != 0.5 {
+	if c.Savings == nil || *c.Savings != 1 {
 		t.Fatalf("savings = %v", c.Savings)
 	}
 }
@@ -74,10 +111,11 @@ func TestBuildBasket(t *testing.T) {
 	if bk.BestMix != 1+3+5 {
 		t.Fatalf("best mix = %v", bk.BestMix)
 	}
-	if bk.Stores[0].StoreID != "continente" || bk.Stores[0].Total != 15 || bk.Stores[0].Missing != 0 {
+	// continente is cheapest for a and c, auchan for b
+	if bk.Stores[0].StoreID != "continente" || bk.Stores[0].Total != 15 || bk.Stores[0].Missing != 0 || bk.Stores[0].Cheapest != 2 {
 		t.Fatalf("continente = %+v", bk.Stores[0])
 	}
-	if bk.Stores[1].StoreID != "auchan" || bk.Stores[1].Total != 5 || bk.Stores[1].Missing != 1 {
+	if bk.Stores[1].StoreID != "auchan" || bk.Stores[1].Total != 5 || bk.Stores[1].Missing != 1 || bk.Stores[1].Cheapest != 1 {
 		t.Fatalf("auchan = %+v", bk.Stores[1])
 	}
 }

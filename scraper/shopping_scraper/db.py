@@ -78,11 +78,13 @@ def save_snapshot(conn: psycopg.Connection, s: ProductSnapshot) -> int:
 
 
 def tracked_products(conn: psycopg.Connection, store: str) -> list[tuple[int, str]]:
-    """Products to refresh daily: anything linked to a user's item, plus barcode twins of those."""
+    """Products to refresh daily: every product matched to a shopping-list item, plus barcode twins."""
     with conn.cursor() as cur:
         cur.execute(
             """
             WITH linked AS (
+                SELECT p.* FROM products p JOIN item_matches m ON m.product_id = p.id
+                UNION
                 SELECT p.* FROM products p JOIN item_products ip ON ip.product_id = p.id
             )
             SELECT DISTINCT p.id, p.url FROM products p
@@ -130,12 +132,14 @@ def finish_run(conn: psycopg.Connection, run_id: int, ok: int, errors: int, last
 
 
 def tracked_unscraped(conn: psycopg.Connection, store: str) -> list[tuple[int, str]]:
-    """Products linked to a favourite that have never been scraped (added since the last run)."""
+    """Products matched to a shopping-list item that have never been scraped (e.g. an item added today)."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT DISTINCT p.id, p.url FROM products p JOIN item_products ip ON ip.product_id = p.id
-            WHERE p.store_id = %s AND p.active AND p.last_scraped IS NULL ORDER BY p.id
+            SELECT DISTINCT p.id, p.url FROM products p
+            WHERE p.store_id = %s AND p.active AND p.last_scraped IS NULL
+              AND (p.id IN (SELECT product_id FROM item_matches) OR p.id IN (SELECT product_id FROM item_products))
+            ORDER BY p.id
             """,
             (store,),
         )
@@ -154,6 +158,15 @@ def last_run(conn: psycopg.Connection, kind: str):
 def catalogue_size(conn: psycopg.Connection) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM products")
+        (n,) = cur.fetchone()
+    conn.commit()
+    return n
+
+
+def refresh_item_matches(conn: psycopg.Connection) -> int:
+    """Re-match every shopping-list item against the (possibly changed) catalogue."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT refresh_all_item_matches()")
         (n,) = cur.fetchone()
     conn.commit()
     return n
