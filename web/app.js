@@ -69,6 +69,8 @@ function showTab(name) {
 
 // ---------- shopping list ----------
 
+const amount = (q, unit) => unit === "un" ? `${Math.round(q * 10) / 10} un`
+  : q < 1 ? `${Math.round(q * 1000)} ${unit === "kg" ? "g" : "ml"}` : `${Math.round(q * 100) / 100} ${UNIT[unit]}`;
 const storeName = (id) => stores[id]?.name || id;
 const storeTag = (id) => el("span", { class: `store ${id}` }, storeName(id));
 const compareText = (o) => o.compare_by === "unit_price"
@@ -106,7 +108,9 @@ async function loadItems() {
             el("summary", {}, `mais ${sb.matches - 1} opç${sb.matches - 1 === 1 ? "ão" : "ões"}`),
             ...sb.alternatives.map((o) => offerLine(o, it.id))) : null),
         el("td", {}, ...priceNodes(p)),
-        el("td", {}, it.quantity > 1 ? `${it.quantity}× = ${eur.format(sb.total)}` : ""));
+        el("td", { class: "muted" }, c.ref_amount
+          ? `${eur.format(sb.total)} por ${amount(c.ref_amount * it.quantity, c.unit)}`
+          : it.quantity > 1 ? `${it.quantity}× = ${eur.format(sb.total)}` : ""));
     });
     const notes = [];
     if (!it.products.length) notes.push("Nenhum produto encontrado. Experimente outros termos de pesquisa (ex.: outra grafia).");
@@ -130,7 +134,7 @@ function renderBasket(b) {
   box.replaceChildren();
   if (!b.items || !b.stores.length) return;
   box.append(el("div", { class: "tile best" }, el("span", { class: "muted" }, "Melhor combinação"),
-    el("b", {}, eur.format(b.best_mix)), el("span", { class: "muted" }, "1 embalagem de cada")));
+    el("b", {}, eur.format(b.best_mix)), el("span", { class: "muted" }, "o mais barato de cada item")));
   for (const s of b.stores) {
     box.append(el("div", { class: "tile" },
       storeTag(s.store_id),

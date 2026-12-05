@@ -1,5 +1,5 @@
 from .auchan import Auchan
-from .base import ParseError, Store
+from .base import Blocked, ParseError, ProductGone, Store
 from .continente import Continente
 from .lidl import Lidl
 from .pingodoce import PingoDoce
@@ -14,4 +14,4 @@ def store_for_url(url: str) -> Store | None:
     return None
 
 
-__all__ = ["STORES", "ParseError", "Store", "store_for_url"]
+__all__ = ["STORES", "Blocked", "ParseError", "ProductGone", "Store", "store_for_url"]

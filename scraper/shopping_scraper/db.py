@@ -114,6 +114,12 @@ def all_active(conn: psycopg.Connection, store: str) -> list[tuple[int, str]]:
         return cur.fetchall()
 
 
+def deactivate(conn: psycopg.Connection, product_id: int) -> None:
+    """The store no longer sells it: hide it from matching (the next index re-activates it if it returns)."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE products SET active = false, last_scraped = now() WHERE id = %s", (product_id,))
+
+
 def start_run(conn: psycopg.Connection, store: str, kind: str) -> int:
     with conn.cursor() as cur:
         cur.execute("INSERT INTO scrape_runs (store_id, kind) VALUES (%s, %s) RETURNING id", (store, kind))

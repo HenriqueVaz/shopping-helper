@@ -97,10 +97,11 @@ func TestShoppingListItems(t *testing.T) {
 		 ('auchan',     '13', 'https://www.auchan.pt/pt/produtos-frescos/frutas-e-legumes/tomate-cherry-250g/13.html', 'Tomate cherry 250g', 0.25, 'kg', NULL),
 		 ('pingodoce',  '14', 'https://p/14', 'Tomates nossa fruta e legumes', 1, 'kg', 'Legumes'),
 		 ('auchan',     '15', 'https://www.auchan.pt/pt/beleza-e-higiene/x/creme-tomate-15.html', 'Mascara de tomate', 0.1, 'kg', NULL),
-		 ('continente', '16', 'https://c/16', 'Brocolos continente', 0.5, 'kg', 'Legumes');
+		 ('continente', '16', 'https://c/16', 'Brocolos continente', 0.5, 'kg', 'Legumes'),
+		 ('continente', '17', 'https://c/17', 'Molho napolitano com tomate', 0.4, 'kg', 'Mercearia');
 		INSERT INTO prices (product_id, price, unit_price, unit)
 		SELECT id, v.price, v.up, 'kg' FROM products p JOIN (VALUES
-		 ('10', 2.49, 2.49), ('11', 0.99, 3.30), ('12', 1.99, 1.99), ('13', 1.29, 5.16), ('14', 2.19, 2.19), ('15', 3.00, 30.0), ('16', 1.20, 2.40)
+		 ('10', 2.49, 2.49), ('11', 0.99, 3.30), ('12', 1.99, 1.99), ('13', 1.29, 5.16), ('14', 2.19, 2.19), ('15', 3.00, 30.0), ('16', 1.20, 2.40), ('17', 0.50, 1.25)
 		) v(sku, price, up) ON v.sku = p.store_sku AND p.id > 4;
 	`)
 	if err != nil {
@@ -123,7 +124,8 @@ func TestShoppingListItems(t *testing.T) {
 		byName[c.Item.Name] = c
 	}
 	tc := byName["Tomate"]
-	// matches every tomato product except the beauty mask; plural "Tomates" matches too
+	// matches every tomato product except the beauty mask and the sauce (tomato isn't its head word);
+	// plural "Tomates" matches too
 	if len(tc.Item.Products) != 5 {
 		t.Fatalf("tomate matches: %+v", tc.Item.Products)
 	}

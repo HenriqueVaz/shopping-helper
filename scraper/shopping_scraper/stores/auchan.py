@@ -8,6 +8,7 @@ from ..models import ProductSnapshot
 from ..units import parse_unit_price
 from .base import (
     ParseError,
+    ProductGone,
     Store,
     brand_name,
     clean_ean,
@@ -33,6 +34,8 @@ class Auchan(Store):
         ld = next(iter(json_ld_products(tree)), None)
         detail = tree.css_first(".product-detail[data-pid]")
         if ld is None and detail is None:
+            if "temos o que procura" in html:  # "Não temos o que procura": delisted, served with HTTP 200
+                raise ProductGone("Auchan shows its not-found page")
             raise ParseError("no product data on Auchan page")
         ld = ld or {}
         offer = first_offer(ld)

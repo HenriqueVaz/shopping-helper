@@ -34,8 +34,12 @@ func TestCompareUsesUnitPriceForEquivalents(t *testing.T) {
 	if len(c.ByStore) != 3 || c.ByStore[0].StoreID != "auchan" || c.ByStore[1].StoreID != "continente" {
 		t.Fatalf("by_store order = %+v", c.ByStore)
 	}
-	if c.ByStore[1].Total != 1.74 {
-		t.Fatalf("continente total = %v", c.ByStore[1].Total)
+	// totals compare the same amount everywhere: the cheapest pack (6 L) x quantity 2
+	if c.RefAmount == nil || *c.RefAmount != 6 {
+		t.Fatalf("ref_amount = %v", c.RefAmount)
+	}
+	if c.ByStore[0].Total != 9.6 || c.ByStore[1].Total != 10.44 {
+		t.Fatalf("totals = %v / %v", c.ByStore[0].Total, c.ByStore[1].Total)
 	}
 }
 

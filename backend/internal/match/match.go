@@ -33,6 +33,9 @@ type Comparison struct {
 	Savings    *float64    `json:"savings,omitempty"`     // cheapest vs dearest store, for the item quantity (price mode)
 	SavingsPct *float64    `json:"savings_pct,omitempty"` // cheapest vs dearest store best, in percent
 	Unpriced   int         `json:"unpriced"`              // matched products still waiting for a price
+	// RefAmount is the amount (in Unit) each store's total is priced for: the cheapest pack's size,
+	// so per-store totals compare the same quantity of product. Absent in price mode.
+	RefAmount *float64 `json:"ref_amount,omitempty"`
 }
 
 const maxAlternatives = 4
@@ -93,6 +96,15 @@ func Compare(it store.Item) Comparison {
 		return c
 	}
 	c.Cheapest = &offers[0]
+	// Totals per store: same amount of product everywhere (cheapest pack size x quantity) in unit
+	// mode, one pack x quantity in price mode.
+	total := func(o Offer) float64 { return *o.Product.Latest.Price * float64(it.Quantity) }
+	if c.CompareBy == "unit_price" && c.Cheapest.Compare > 0 {
+		ref := *c.Cheapest.Product.Latest.Price / c.Cheapest.Compare
+		r := math.Round(ref*1000) / 1000
+		c.RefAmount = &r
+		total = func(o Offer) float64 { return o.Compare * ref * float64(it.Quantity) }
+	}
 
 	idx := map[string]int{}
 	for _, o := range offers {
@@ -105,7 +117,7 @@ func Compare(it store.Item) Comparison {
 			c.ByStore = append(c.ByStore, StoreBest{
 				StoreID:      o.Product.StoreID,
 				Offer:        o,
-				Total:        round2(*o.Product.Latest.Price * float64(it.Quantity)),
+				Total:        round2(total(o)),
 				Alternatives: []Offer{},
 				Matches:      1,
 			})
@@ -131,8 +143,9 @@ func Compare(it store.Item) Comparison {
 	return c
 }
 
-// Basket totals the cheapest match per store across all items (one pack x quantity each),
-// plus the best mix across stores.
+// Basket totals the cheapest match per store across all items, plus the best mix across stores.
+// Items compared by unit price count the same amount of product in every store (see RefAmount), so
+// store totals are comparable; Missing says how many items a store's total leaves out.
 type Basket struct {
 	Stores  []BasketStore `json:"stores"`
 	BestMix float64       `json:"best_mix"`
@@ -151,8 +164,8 @@ func BuildBasket(cs []Comparison) Basket {
 	totals := map[string]*BasketStore{}
 	b := Basket{Items: len(cs), Stores: []BasketStore{}}
 	for _, c := range cs {
-		if c.Cheapest != nil {
-			b.BestMix += *c.Cheapest.Product.Latest.Price * float64(c.Item.Quantity)
+		if len(c.ByStore) > 0 {
+			b.BestMix += c.ByStore[0].Total
 		}
 		for i, sb := range c.ByStore {
 			t := totals[sb.StoreID]

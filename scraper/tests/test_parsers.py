@@ -114,3 +114,10 @@ def test_url_routing(url, store, sku):
     assert s is not None and s.id == store
     entry = s.catalogue_entry(url)
     assert entry.sku == sku and entry.name
+
+
+def test_auchan_delisted_page_is_gone_not_broken():
+    from shopping_scraper.stores import ProductGone
+
+    with pytest.raises(ProductGone):
+        parse("auchan", "auchan_not_found.html")

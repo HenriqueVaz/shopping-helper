@@ -391,7 +391,7 @@ func validItem(w http.ResponseWriter, in store.ItemInput) bool {
 			return false
 		}
 	}
-	if in.Query != nil && len(*in.Query) > 500 {
+	if in.Query != nil && len(*in.Query) > 2000 {
 		writeError(w, http.StatusBadRequest, "query is too long")
 		return false
 	}

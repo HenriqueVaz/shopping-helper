@@ -59,10 +59,10 @@ def test_tracked_includes_barcode_twins(conn):
 
 
 class FakeResponse:
-    status_code = 200
-
-    def __init__(self, text):
+    def __init__(self, text, status_code=200, headers=None):
         self.text = text
+        self.status_code = status_code
+        self.headers = headers or {}
 
     def raise_for_status(self):
         pass
@@ -75,7 +75,8 @@ class FakeFetcher:
 
     def get(self, url):
         self.urls.append(url)
-        return FakeResponse(self.pages[url])
+        page = self.pages[url]
+        return page if isinstance(page, FakeResponse) else FakeResponse(page)
 
 
 def test_scheduler_prices_new_favourite_right_away(conn):
@@ -120,3 +121,32 @@ def test_shopping_list_item_matches_drive_tracking(conn):
     ]
     assert db.tracked_products(conn, "auchan") == []  # non-food URL is never matched
     assert len(db.tracked_unscraped(conn, "continente")) == 1
+
+
+def test_prices_deactivate_delisted_and_stop_on_bot_check(conn):
+    from shopping_scraper.cli import MAX_BLOCKED, run_prices
+    from shopping_scraper.models import CatalogueEntry as CE
+
+    gone = "https://www.auchan.pt/pt/alimentacao/frescos/tomate-kg-produto-local/9.html"
+    db.upsert_catalogue(conn, [CE("auchan", "9", gone, "Tomate kg produto local")])
+    cont = [f"https://www.continente.pt/produto/tomate-{i}-{i}.html" for i in range(10, 20)]
+    db.upsert_catalogue(conn, [CE("continente", str(i), u, f"Tomate {i}") for i, u in zip(range(10, 20), cont)])
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO items (user_id, name) VALUES (1, 'Tomate')")
+    conn.commit()
+    db.refresh_item_matches(conn)
+
+    challenge = FakeResponse("<title>Just a moment...</title>", 403, {"cf-mitigated": "challenge"})
+    pages = {gone: (FIX / "auchan_not_found.html").read_text(), **{u: challenge for u in cont}}
+    fetcher = FakeFetcher(pages)
+    run_prices(conn, fetcher, [STORES["auchan"], STORES["continente"]], only_new=True)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT active FROM products WHERE store_sku = '9'")
+        assert cur.fetchone() == (False,)
+        cur.execute("SELECT count(*) FROM item_matches WHERE product_id = (SELECT id FROM products WHERE store_sku = '9')")
+        assert cur.fetchone() == (0,)  # matches refreshed without the delisted product
+        cur.execute("SELECT error_count, last_error FROM scrape_runs WHERE store_id = 'continente'")
+        errors, last_error = cur.fetchone()
+    assert errors == MAX_BLOCKED and "stopped after" in last_error
+    assert sum(u in cont for u in fetcher.urls) == MAX_BLOCKED  # gave up instead of trying all 10
