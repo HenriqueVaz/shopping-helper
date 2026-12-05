@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
@@ -20,6 +21,10 @@ from .base import (
     json_ld_products,
     text_of,
 )
+
+
+# Name ends in "KG" without a pack size before it ("... 500G KG" or "1KG" are packs, not per-kg prices).
+SOLD_BY_KG = re.compile(r"(?<![\d,.])\s+kg\s*$", re.IGNORECASE)
 
 
 class Auchan(Store):
@@ -72,6 +77,10 @@ class Auchan(Store):
         up = parse_unit_price(text_of(tree, ".auc-measures--price-per-unit"))
         if up:
             snap.unit_price, snap.unit = up
+        if SOLD_BY_KG.search(snap.name) and snap.price is not None:
+            # loose produce and butcher cuts ("TOMATE RAMA KG", "PEITO DE FRANGO KG") are priced per kg;
+            # the page's per-unit figure, when present, is per "un" and would hide them from €/kg comparisons
+            snap.quantity, snap.unit, snap.unit_price = Decimal(1), "kg", snap.price
         snap = finish(snap, [snap.name, first_str(ld.get("description"))])
         if snap.on_promo and not snap.promo_label and snap.discount_pct:
             snap.promo_label = f"-{snap.discount_pct}%"

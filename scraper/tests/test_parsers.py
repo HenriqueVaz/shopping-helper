@@ -121,3 +121,11 @@ def test_auchan_delisted_page_is_gone_not_broken():
 
     with pytest.raises(ProductGone):
         parse("auchan", "auchan_not_found.html")
+
+
+def test_auchan_sold_by_kg_is_priced_per_kg():
+    html = (FIX / "auchan_regular.html").read_text(encoding="utf-8")
+    html = html.replace("Leite Corporal Body Milk Nutritivo NIVEA 250 ml", "PEITO DE FRANGO KG")
+    p = STORES["auchan"].parse_product(html, "https://example/")
+    assert p.name == "PEITO DE FRANGO KG"
+    assert (p.quantity, p.unit, p.unit_price) == (Decimal(1), "kg", p.price)
