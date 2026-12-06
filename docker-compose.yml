@@ -16,7 +16,9 @@ services:
       retries: 20
 
   api:
-    build: { context: ., dockerfile: backend/Dockerfile }
+    build: &build { context: ., dockerfile: backend/Dockerfile }
+    image: shopping-helper
+    command: ["serve"]
     environment:
       DATABASE_URL: postgres://shopping:shopping@db:5432/shopping?sslmode=disable
     ports: ["127.0.0.1:8080:8080"]
@@ -24,7 +26,8 @@ services:
     depends_on: { db: { condition: service_healthy } }
 
   scheduler:
-    build: { context: ., dockerfile: scraper/Dockerfile }
+    build: *build # same image as the api; the layers are cached
+    image: shopping-helper
     command: ["daemon"]
     environment:
       DATABASE_URL: postgres://shopping:shopping@db:5432/shopping?sslmode=disable
@@ -34,7 +37,9 @@ services:
 
   # One-off jobs:  docker compose run --rm scraper index   |   docker compose run --rm scraper prices
   scraper:
-    build: { context: ., dockerfile: scraper/Dockerfile }
+    build: *build
+    image: shopping-helper
+    command: ["prices"]
     environment:
       DATABASE_URL: postgres://shopping:shopping@db:5432/shopping?sslmode=disable
     depends_on: { api: { condition: service_started } }

@@ -9,9 +9,10 @@
       "Bash(go run:*)",
       "Bash(gofmt:*)",
       "Bash(golangci-lint run:*)",
-      "Bash(pytest:*)",
       "Bash(docker compose ps:*)",
-      "Bash(docker compose logs:*)"
+      "Bash(docker compose logs:*)",
+      "Bash(bin/shopping scrape:*)",
+      "Bash(bin/shopping sitemaps:*)"
     ],
     "deny": [
       "Read(./.env)",
