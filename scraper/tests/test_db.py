@@ -146,10 +146,15 @@ def test_prices_deactivate_delisted_and_stop_on_bot_check(conn):
         assert cur.fetchone() == (False,)
         cur.execute("SELECT count(*) FROM item_matches WHERE product_id = (SELECT id FROM products WHERE store_sku = '9')")
         assert cur.fetchone() == (0,)  # matches refreshed without the delisted product
-        cur.execute("SELECT error_count, last_error FROM scrape_runs WHERE store_id = 'continente'")
+        cur.execute("SELECT error_count, last_error FROM scrape_runs WHERE store_id = 'continente' AND kind = 'new_prices'")
         errors, last_error = cur.fetchone()
     assert errors == MAX_BLOCKED and "stopped after" in last_error
     assert sum(u in cont for u in fetcher.urls) == MAX_BLOCKED  # gave up instead of trying all 10
+
+    # and it doesn't knock again on the next quick run
+    fetcher.urls.clear()
+    run_prices(conn, fetcher, [STORES["continente"]], only_new=True)
+    assert fetcher.urls == []
 
 
 def test_manual_prices_are_never_scraped_or_deactivated(conn):
@@ -171,3 +176,29 @@ def test_manual_prices_are_never_scraped_or_deactivated(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT active FROM products WHERE id = %s", (pid,))
         assert cur.fetchone() == (True,)
+
+
+def test_quick_runs_dont_count_as_the_daily_run(conn):
+    from datetime import datetime, timezone
+
+    from shopping_scraper.schedule import tick
+
+    url = "https://www.lidl.pt/p/gallo-azeite-subtil/p11511675"
+    db.upsert_catalogue(conn, [CatalogueEntry("lidl", "11511675", url, "Gallo azeite subtil")])
+    with conn.cursor() as cur:
+        # catalogue indexed; yesterday's daily run done; a quick "new products" run at 05:50 today
+        cur.execute(
+            """INSERT INTO scrape_runs (store_id, kind, started_at, finished_at) VALUES
+               ('lidl', 'index', now() - interval '1 day', now() - interval '1 day'),
+               ('lidl', 'prices', now() - interval '1 day', now() - interval '1 day'),
+               ('lidl', 'new_prices', now() - interval '10 minutes', now() - interval '10 minutes')"""
+        )
+        cur.execute("INSERT INTO items (user_id, name) VALUES (1, 'Azeite') RETURNING id")
+        (item,) = cur.fetchone()
+        cur.execute("INSERT INTO item_products (item_id, product_id) SELECT %s, id FROM products", (item,))
+    conn.commit()
+
+    fetcher = FakeFetcher({url: (FIX / "lidl_promo.html").read_text()})
+    due = tick(conn, fetcher, hour=0, now=datetime.now(timezone.utc))
+    assert due == ["prices"]
+    assert fetcher.urls == [url]

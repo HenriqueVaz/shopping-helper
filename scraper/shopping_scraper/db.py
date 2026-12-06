@@ -161,6 +161,22 @@ def last_run(conn: psycopg.Connection, kind: str):
     return ts
 
 
+def recently_blocked(conn: psycopg.Connection, store: str, within) -> bool:
+    """Did this store's latest price run stop on a bot check less than `within` ago?"""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT last_error LIKE 'stopped after%%' AND started_at > now() - %s
+            FROM scrape_runs WHERE store_id = %s AND kind IN ('prices', 'new_prices') AND finished_at IS NOT NULL
+            ORDER BY started_at DESC LIMIT 1
+            """,
+            (within, store),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return bool(row and row[0])
+
+
 def catalogue_size(conn: psycopg.Connection) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM products")

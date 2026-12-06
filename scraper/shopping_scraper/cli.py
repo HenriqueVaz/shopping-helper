@@ -13,6 +13,7 @@ import json
 import logging
 import sys
 from dataclasses import asdict
+from datetime import timedelta
 
 from . import db
 from .http import Fetcher
@@ -61,6 +62,7 @@ def cmd_prices(args) -> int:
 
 
 MAX_BLOCKED = 5
+BLOCKED_PAUSE = timedelta(hours=20)  # after a bot-check refusal, wait about a day (next daily run)
 
 
 def _is_challenge(resp) -> bool:
@@ -86,7 +88,10 @@ def run_prices(conn, fetcher: Fetcher, stores, backfill: int = 0, only_new: bool
             targets += [t for t in db.unscraped_products(conn, store.id, backfill) if t[0] not in known]
         if only_new and not targets:
             continue
-        run = db.start_run(conn, store.id, "prices")
+        if db.recently_blocked(conn, store.id, BLOCKED_PAUSE):
+            log.info("%s: refused us with a bot check recently; not trying again yet", store.id)
+            continue
+        run = db.start_run(conn, store.id, "new_prices" if only_new else "prices")
         ok = errors = gone = blocked = 0
         last_error = None
         for pid, url in targets:
