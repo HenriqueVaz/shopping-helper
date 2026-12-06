@@ -45,8 +45,9 @@ Layers, the dependency rule, TDD and money/time rules come from the shared harne
 - Handlers and CLI commands only parse input, call one use case and map the result.
 - Only the Postgres adapter writes SQL. The item-matching rules live in SQL functions
   (`db/migrations/002`–`004`) and are covered by integration tests, not mocks.
-- Pack sizes and unit prices are normalised to `kg`, `l` or `un`. Prices are euros, parsed into
-  the exact `domain.Decimal` (four places); never parse a scraped price into a float.
+- Pack sizes and unit prices are normalised to `kg`, `l` or `un`. Prices, pack sizes, totals and
+  savings are euros or amounts in the exact `domain.Decimal` (four places) from the scraper to
+  the JSON; never hold money in a float. Postgres numerics are read as `::text`.
 - The scheduler reasons in Europe/Lisbon local time; stored timestamps are UTC.
 - Coverage never drops below `.coverage-baseline.json` (`/harness:coverage-ratchet`).
 
