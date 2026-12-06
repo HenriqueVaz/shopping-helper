@@ -143,12 +143,17 @@ def end_date(text: str | None) -> date | None:
 
 def finish(snap: ProductSnapshot, size_texts: list[str | None]) -> ProductSnapshot:
     """Fill quantity/unit and unit price from whatever text we have, and sanity-check prices."""
+    shown_unit = snap.unit if snap.unit_price is not None else None
     if snap.quantity is None:
         for t in size_texts:
             q = parse_quantity(t)
             if q:
                 snap.quantity, snap.unit = q.amount, q.unit
                 break
+    if shown_unit and snap.unit != shown_unit:
+        # the page's figure is per another unit (e.g. "1.69 €/un" for a 100 g pack): it can't be a
+        # price per kg / l, so work it out from the pack size instead
+        snap.unit_price = None
     if snap.unit_price is None and snap.quantity is not None:
         snap.unit_price = compute_unit_price(snap.price, parse_quantity(f"{snap.quantity} {snap.unit}"))
     if snap.price is not None and snap.price <= 0:

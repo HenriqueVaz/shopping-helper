@@ -140,3 +140,7 @@ def test_auchan_unit_price_equal_to_pack_price_is_recomputed():
 
     bad = STORES["auchan"].parse_product(html.replace("14.24 €/Lt", "3.56 €/Lt"), "https://example/")
     assert bad.unit_price == Decimal("35.6")  # 3.56 for 100 ml
+
+    # or as a price per unit ("1.69 €/un" for a 100 g pack): per litre comes from the size instead
+    per_un = STORES["auchan"].parse_product(html.replace("14.24 €/Lt", "3.56 €/un"), "https://example/")
+    assert (per_un.unit, per_un.unit_price) == ("l", Decimal("35.6"))
