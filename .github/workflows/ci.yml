@@ -22,7 +22,8 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
       - run: make setup
-      - name: Lint
-        run: make lint
-      - name: Tests with coverage (Go report, Python gate)
+      - name: Lint (golangci-lint, including the layer rules)
+        uses: golangci/golangci-lint-action@v8
+        with: { version: v2.5, working-directory: backend }
+      - name: Tests with coverage gates
         run: make cover

@@ -1,48 +1,26 @@
-package store
+package postgres
 
 import (
 	"context"
-	"errors"
-	"time"
 
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/app"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/domain"
 	"github.com/jackc/pgx/v5"
 )
 
-// Item is something the user buys, described generically ("peito de frango").
-// It is matched automatically against every store's catalogue (see db/migrations/002); the user can
-// refine the search query, reject products, or pin specific ones.
-type Item struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	Query      *string   `json:"query,omitempty"` // search terms; defaults to Name
-	Unit       *string   `json:"unit,omitempty"`  // only compare products sold per kg / l / un
-	Preference string    `json:"preference"`
-	Quantity   int       `json:"quantity"`
-	CreatedAt  time.Time `json:"created_at"`
-	Products   []Product `json:"products"` // matched products, best match first within each store
-	Excluded   int       `json:"excluded"` // how many products the user rejected
-}
-
-type ItemInput struct {
-	Name       *string `json:"name"`
-	Query      *string `json:"query"`
-	Unit       *string `json:"unit"`
-	Preference *string `json:"preference"`
-	Quantity   *int    `json:"quantity"`
-	ProductIDs []int64 `json:"product_ids"`
-}
-
-func (db *DB) Items(ctx context.Context, userID int64) ([]Item, error) {
+// Items returns the user's items by name, each with its matched products (best match first
+// within each store).
+func (db *DB) Items(ctx context.Context, userID int64) ([]domain.Item, error) {
 	rows, err := db.Pool.Query(ctx, `SELECT i.id, i.name, i.query, i.unit, i.preference, i.quantity, i.created_at,
 		(SELECT count(*) FROM item_exclusions x WHERE x.item_id = i.id)::int
 		FROM items i WHERE i.user_id = $1 ORDER BY lower(i.name)`, userID)
 	if err != nil {
 		return nil, err
 	}
-	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Item, error) {
-		var it Item
+	items, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (domain.Item, error) {
+		var it domain.Item
 		err := r.Scan(&it.ID, &it.Name, &it.Query, &it.Unit, &it.Preference, &it.Quantity, &it.CreatedAt, &it.Excluded)
-		it.Products = []Product{}
+		it.Products = []domain.Product{}
 		return it, err
 	})
 	if err != nil {
@@ -77,41 +55,19 @@ func (db *DB) Items(ctx context.Context, userID int64) ([]Item, error) {
 	return items, prow.Err()
 }
 
-// RefreshMatches recomputes which catalogue products match an item.
-func (db *DB) RefreshMatches(ctx context.Context, itemID int64) error {
+// refreshMatches recomputes which catalogue products match an item.
+func (db *DB) refreshMatches(ctx context.Context, itemID int64) error {
 	_, err := db.Pool.Exec(ctx, `SELECT refresh_item_matches($1)`, itemID)
 	return err
 }
 
-func (db *DB) Item(ctx context.Context, userID, itemID int64) (Item, error) {
-	items, err := db.Items(ctx, userID)
-	if err != nil {
-		return Item{}, err
-	}
-	for _, it := range items {
-		if it.ID == itemID {
-			return it, nil
-		}
-	}
-	return Item{}, ErrNotFound
-}
-
-func (db *DB) CreateItem(ctx context.Context, userID int64, in ItemInput) (int64, error) {
-	if in.Name == nil || *in.Name == "" {
-		return 0, errors.New("name is required")
-	}
-	pref, qty := "usual", 1
-	if in.Preference != nil {
-		pref = *in.Preference
-	}
-	if in.Quantity != nil {
-		qty = *in.Quantity
-	}
+// CreateItem inserts an item with its pinned products and matches it.
+func (db *DB) CreateItem(ctx context.Context, userID int64, in domain.ItemInput) (int64, error) {
 	var id int64
 	err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO items (user_id, name, query, unit, preference, quantity)
 			VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6) RETURNING id`,
-			userID, *in.Name, in.Query, in.Unit, pref, qty).Scan(&id); err != nil {
+			userID, *in.Name, in.Query, in.Unit, *in.Preference, *in.Quantity).Scan(&id); err != nil {
 			return err
 		}
 		for _, pid := range in.ProductIDs {
@@ -125,7 +81,8 @@ func (db *DB) CreateItem(ctx context.Context, userID int64, in ItemInput) (int64
 	return id, err
 }
 
-func (db *DB) UpdateItem(ctx context.Context, userID, itemID int64, in ItemInput) error {
+// UpdateItem changes the fields that are set and re-matches the item.
+func (db *DB) UpdateItem(ctx context.Context, userID, itemID int64, in domain.ItemInput) error {
 	// An empty string clears query/unit (back to "use the name" / "any unit").
 	tag, err := db.Pool.Exec(ctx, `UPDATE items SET
 		name = COALESCE($3, name),
@@ -137,18 +94,19 @@ func (db *DB) UpdateItem(ctx context.Context, userID, itemID int64, in ItemInput
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return domain.ErrNotFound
 	}
-	return db.RefreshMatches(ctx, itemID)
+	return db.refreshMatches(ctx, itemID)
 }
 
+// DeleteItem removes an item.
 func (db *DB) DeleteItem(ctx context.Context, userID, itemID int64) error {
 	tag, err := db.Pool.Exec(ctx, `DELETE FROM items WHERE id = $1 AND user_id = $2`, itemID, userID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return domain.ErrNotFound
 	}
 	return nil
 }
@@ -159,11 +117,12 @@ func (db *DB) ownsItem(ctx context.Context, userID, itemID int64) error {
 		return err
 	}
 	if !ok {
-		return ErrNotFound
+		return domain.ErrNotFound
 	}
 	return nil
 }
 
+// LinkProduct pins a product to an item and un-rejects it.
 func (db *DB) LinkProduct(ctx context.Context, userID, itemID, productID int64) error {
 	if err := db.ownsItem(ctx, userID, itemID); err != nil {
 		return err
@@ -174,9 +133,10 @@ func (db *DB) LinkProduct(ctx context.Context, userID, itemID, productID int64) 
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO item_products (item_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, itemID, productID); err != nil {
 		return err
 	}
-	return db.RefreshMatches(ctx, itemID)
+	return db.refreshMatches(ctx, itemID)
 }
 
+// UnlinkProduct removes a pinned product (and retires it when it is a manual one).
 func (db *DB) UnlinkProduct(ctx context.Context, userID, itemID, productID int64) error {
 	if err := db.ownsItem(ctx, userID, itemID); err != nil {
 		return err
@@ -185,7 +145,7 @@ func (db *DB) UnlinkProduct(ctx context.Context, userID, itemID, productID int64
 		return err
 	}
 	db.retireManual(ctx, itemID, productID)
-	return db.RefreshMatches(ctx, itemID)
+	return db.refreshMatches(ctx, itemID)
 }
 
 // ExcludeProduct rejects a matched product for an item ("this is not what I mean").
@@ -194,7 +154,7 @@ func (db *DB) ExcludeProduct(ctx context.Context, userID, itemID, productID int6
 		return err
 	}
 	if db.retireManual(ctx, itemID, productID) {
-		return db.RefreshMatches(ctx, itemID)
+		return db.refreshMatches(ctx, itemID)
 	}
 	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_products WHERE item_id = $1 AND product_id = $2`, itemID, productID); err != nil {
 		return err
@@ -202,7 +162,7 @@ func (db *DB) ExcludeProduct(ctx context.Context, userID, itemID, productID int6
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO item_exclusions (item_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, itemID, productID); err != nil {
 		return err
 	}
-	return db.RefreshMatches(ctx, itemID)
+	return db.refreshMatches(ctx, itemID)
 }
 
 // ClearExclusions brings back every product the user rejected for an item.
@@ -213,12 +173,12 @@ func (db *DB) ClearExclusions(ctx context.Context, userID, itemID int64) error {
 	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_exclusions WHERE item_id = $1`, itemID); err != nil {
 		return err
 	}
-	return db.RefreshMatches(ctx, itemID)
+	return db.refreshMatches(ctx, itemID)
 }
 
 // Candidates returns products in other stores that could be equivalent to the item's products:
 // same barcode, or a similar name with the same kind of unit. Final ranking happens in package match.
-func (db *DB) Candidates(ctx context.Context, itemID int64, limit int) ([]Product, error) {
+func (db *DB) Candidates(ctx context.Context, itemID int64, limit int) ([]domain.Product, error) {
 	rows, err := db.Pool.Query(ctx, `
 		WITH members AS (
 			SELECT p.* FROM item_products ip JOIN products p ON p.id = ip.product_id WHERE ip.item_id = $1
@@ -248,7 +208,7 @@ func (db *DB) Candidates(ctx context.Context, itemID int64, limit int) ([]Produc
 		return nil, err
 	}
 	defer rows.Close()
-	out := []Product{}
+	out := []domain.Product{}
 	for rows.Next() {
 		var score float64
 		var how string
@@ -262,19 +222,9 @@ func (db *DB) Candidates(ctx context.Context, itemID int64, limit int) ([]Produc
 	return out, rows.Err()
 }
 
-type PromoFilter struct {
-	UserID         int64
-	FavouritesOnly bool
-	StoreID        string
-	Limit          int
-}
-
 // Promotions lists products whose latest price is a promotion.
 // With FavouritesOnly, it is limited to products linked to the user's items (and their barcode twins).
-func (db *DB) Promotions(ctx context.Context, f PromoFilter) ([]Product, error) {
-	if f.Limit <= 0 || f.Limit > 500 {
-		f.Limit = 200
-	}
+func (db *DB) Promotions(ctx context.Context, f app.PromoFilter) ([]domain.Product, error) {
 	rows, err := db.Pool.Query(ctx, `
 		WITH fav AS (
 			SELECT p.id, p.ean FROM items i JOIN item_products ip ON ip.item_id = i.id
@@ -295,40 +245,18 @@ func (db *DB) Promotions(ctx context.Context, f PromoFilter) ([]Product, error) 
 	return collectProducts(rows, true)
 }
 
-// ---------- manual prices ----------
-
-// ManualPriceInput is a price the user saw in a store: a pack price with its size, or a price per
-// kg / l / un when PerUnit is set (loose produce).
-type ManualPriceInput struct {
-	StoreID  string   `json:"store_id"`
-	Name     string   `json:"name"`
-	Price    float64  `json:"price"`
-	Quantity *float64 `json:"quantity"`
-	Unit     *string  `json:"unit"`
-	PerUnit  bool     `json:"per_unit"`
-}
-
 // SetManualPrice records a hand-typed price for an item at a store. Each item has one manual product
 // per store; a new price replaces what the comparison uses (older ones stay as history).
-func (db *DB) SetManualPrice(ctx context.Context, userID, itemID int64, in ManualPriceInput) error {
+func (db *DB) SetManualPrice(ctx context.Context, userID, itemID int64, in domain.ManualPrice) error {
 	if err := db.ownsItem(ctx, userID, itemID); err != nil {
 		return err
 	}
-	qty := in.Quantity
-	if in.PerUnit {
-		one := 1.0
-		qty = &one
-	}
-	var unitPrice *float64
-	if qty != nil && *qty > 0 && in.Unit != nil {
-		up := in.Price / *qty
-		unitPrice = &up
-	}
+	qty, unitPrice := in.PackSize(), in.UnitPrice()
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var pid int64
 	err = tx.QueryRow(ctx, `
 		INSERT INTO products (store_id, store_sku, url, name, quantity, unit, manual, last_scraped)

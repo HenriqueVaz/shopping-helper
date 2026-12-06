@@ -1,4 +1,4 @@
-package api
+package httpapi_test
 
 import (
 	"bytes"
@@ -10,27 +10,19 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/HenriqueVaz/shopping-helper/backend/internal/store"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/adapters/postgres"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/adapters/postgres/pgtest"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/app"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/httpapi"
 )
 
-// Integration tests need a Postgres: DATABASE_URL=postgres://... go test ./...
-func setup(t *testing.T) (*store.DB, http.Handler) {
+func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
+
+// End-to-end tests through the router against a real Postgres (skipped without DATABASE_URL).
+func setup(t *testing.T) (*postgres.DB, http.Handler) {
 	t.Helper()
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		t.Skip("DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	db, err := store.Open(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(db.Close)
-	if err := db.Migrate(ctx, "../../../db/migrations"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Pool.Exec(ctx, `
-		TRUNCATE products, prices, items, item_products, item_exclusions, item_matches, scrape_runs RESTART IDENTITY CASCADE;
+	db := pgtest.DB(t)
+	pgtest.Exec(t, db, `
 		INSERT INTO products (store_id, store_sku, url, name, brand, ean, quantity, unit) VALUES
 		 ('continente', '1', 'https://c/1', 'Leite Meio Gordo Mimosa', 'Mimosa', '5601', 1, 'l'),
 		 ('auchan',     '2', 'https://a/2', 'Leite Meio-Gordo Mimosa 1 L', 'Mimosa', '5601', 1, 'l'),
@@ -43,10 +35,7 @@ func setup(t *testing.T) (*store.DB, http.Handler) {
 		 (4, 1.20, 1.60, 1.50, 'kg', true, '-25%');
 		INSERT INTO scrape_runs (store_id, kind, finished_at, ok_count, error_count) VALUES ('continente', 'prices', now(), 10, 0);
 	`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return db, (&Server{DB: db}).Routes()
+	return db, (&httpapi.Server{App: app.NewShopping(db, db)}).Routes()
 }
 
 func call(t *testing.T, h http.Handler, method, path string, body any, out any) int {
@@ -65,16 +54,23 @@ func call(t *testing.T, h http.Handler, method, path string, body any, out any) 
 	return rec.Code
 }
 
+type product struct {
+	ID      int64  `json:"id"`
+	StoreID string `json:"store_id"`
+	Name    string `json:"name"`
+	Manual  bool   `json:"manual"`
+}
+
 type comparison struct {
 	Item struct {
-		ID       int64           `json:"id"`
-		Name     string          `json:"name"`
-		Products []store.Product `json:"products"`
-		Excluded int             `json:"excluded"`
+		ID       int64     `json:"id"`
+		Name     string    `json:"name"`
+		Products []product `json:"products"`
+		Excluded int       `json:"excluded"`
 	} `json:"item"`
 	Cheapest *struct {
-		Product store.Product `json:"product"`
-		Compare float64       `json:"compare"`
+		Product product `json:"product"`
+		Compare float64 `json:"compare"`
 	} `json:"cheapest"`
 	CompareBy string `json:"compare_by"`
 	Unit      string `json:"unit"`
@@ -190,7 +186,7 @@ func TestShoppingListItems(t *testing.T) {
 	if code := call(t, h, "GET", "/api/health", nil, &health); code != 200 || !health.OK {
 		t.Fatalf("health: %d", code)
 	}
-	var found []store.Product
+	var found []product
 	if code := call(t, h, "GET", "/api/products?q=leite%20mimosa", nil, &found); code != 200 || len(found) != 2 {
 		t.Fatalf("search: %d %+v", code, found)
 	}
@@ -215,9 +211,10 @@ func TestManualPrices(t *testing.T) {
 	call(t, h, "GET", "/api/items", nil, &items)
 	var tomate, cherry int64
 	for _, c := range items {
-		if c.Item.Name == "Tomate" {
+		switch c.Item.Name {
+		case "Tomate":
 			tomate = c.Item.ID
-		} else if c.Item.Name == "Tomate cherry" {
+		case "Tomate cherry":
 			cherry = c.Item.ID
 		}
 	}

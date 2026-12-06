@@ -18,8 +18,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/HenriqueVaz/shopping-helper/backend/internal/api"
-	"github.com/HenriqueVaz/shopping-helper/backend/internal/store"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/adapters/postgres"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/app"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/httpapi"
 )
 
 func main() {
@@ -38,7 +39,7 @@ func run(log *slog.Logger) error {
 	if dbURL == "" {
 		return errors.New("DATABASE_URL is required")
 	}
-	db, err := store.Open(ctx, dbURL)
+	db, err := postgres.Open(ctx, dbURL)
 	if err != nil {
 		return err
 	}
@@ -50,7 +51,7 @@ func run(log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              ":" + envOr("PORT", "8080"),
-		Handler:           (&api.Server{DB: db, WebDir: firstDir(os.Getenv("WEB_DIR"), "../web", "web"), Log: log}).Routes(),
+		Handler:           (&httpapi.Server{App: app.NewShopping(db, db), WebDir: firstDir(os.Getenv("WEB_DIR"), "../web", "web"), Log: log}).Routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
