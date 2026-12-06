@@ -116,8 +116,8 @@ func NewListNames(text string, names []string, existing []string) []string {
 type ManualPrice struct {
 	StoreID  string
 	Name     string
-	Price    float64
-	Quantity *float64
+	Price    Decimal
+	Quantity *Decimal
 	Unit     *string
 	PerUnit  bool
 }
@@ -127,13 +127,13 @@ func (m ManualPrice) Validate(knownStore bool) error {
 	switch {
 	case !knownStore:
 		return Invalid("unknown store_id")
-	case m.Price <= 0 || m.Price >= maxManualPrice:
+	case m.Price.Sign() <= 0 || m.Price.Cmp(Dec(maxManualPrice, 1)) >= 0:
 		return Invalid("price must be between 0 and 10000")
 	case m.Unit != nil && *m.Unit != "kg" && *m.Unit != "l" && *m.Unit != "un":
 		return Invalid("unit must be kg, l or un")
 	case (m.PerUnit || m.Quantity != nil) && m.Unit == nil:
 		return Invalid("unit is required with quantity or per_unit")
-	case m.Quantity != nil && (*m.Quantity <= 0 || *m.Quantity > maxManualQty):
+	case m.Quantity != nil && (m.Quantity.Sign() <= 0 || m.Quantity.Cmp(Dec(maxManualQty, 1)) > 0):
 		return Invalid("quantity must be between 0 and 1000")
 	case len(m.Name) > maxManualName:
 		return Invalid("name is too long")
@@ -142,20 +142,20 @@ func (m ManualPrice) Validate(knownStore bool) error {
 }
 
 // PackSize is the quantity the price buys: 1 unit when priced per unit, else Quantity.
-func (m ManualPrice) PackSize() *float64 {
+func (m ManualPrice) PackSize() *Decimal {
 	if m.PerUnit {
-		one := 1.0
+		one := Dec(1, 1)
 		return &one
 	}
 	return m.Quantity
 }
 
 // UnitPrice is the price per kg / l / un, when the pack size and unit are known.
-func (m ManualPrice) UnitPrice() *float64 {
+func (m ManualPrice) UnitPrice() *Decimal {
 	q := m.PackSize()
-	if q == nil || *q <= 0 || m.Unit == nil {
+	if q == nil || q.Sign() <= 0 || m.Unit == nil {
 		return nil
 	}
-	up := m.Price / *q
+	up := m.Price.MulDiv(Dec(1, 1), *q, 4)
 	return &up
 }

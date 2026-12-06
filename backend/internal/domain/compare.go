@@ -3,15 +3,12 @@ package domain
 // Compare, BuildBasket and RankSuggestions decide which matched product is cheapest for a
 // shopping-list item, per store and overall.
 
-import (
-	"math"
-	"sort"
-)
+import "sort"
 
 // Offer is one product of an item with the figure used to compare it.
 type Offer struct {
 	Product    Product
-	Compare    float64 // value used for ranking (unit price or shelf price)
+	Compare    Decimal // value used for ranking (unit price or shelf price)
 	CompareBy  string  // "unit_price" or "price"
 	Comparable bool    // false when sold in another unit than the item's comparison unit
 }
@@ -20,7 +17,7 @@ type Offer struct {
 type StoreBest struct {
 	StoreID      string
 	Offer        Offer
-	Total        float64 // pack price x item quantity
+	Total        Decimal // pack price x item quantity
 	Alternatives []Offer // next cheapest matches in the same store
 	Matches      int     // matched products with a comparable price in this store
 }
@@ -32,12 +29,12 @@ type Comparison struct {
 	ByStore    []StoreBest
 	CompareBy  string
 	Unit       string   // unit of the unit price comparison (kg, l, un)
-	Savings    *float64 // cheapest vs dearest store, for the item quantity (price mode)
-	SavingsPct *float64 // cheapest vs dearest store best, in percent
+	Savings    *Decimal // cheapest vs dearest store, for the item quantity (price mode)
+	SavingsPct *Decimal // cheapest vs dearest store best, in percent (one decimal place)
 	Unpriced   int      // matched products still waiting for a price
 	// RefAmount is the amount (in Unit) each store's total is priced for: the cheapest pack's size,
 	// so per-store totals compare the same quantity of product. Absent in price mode.
-	RefAmount *float64
+	RefAmount *Decimal
 }
 
 const maxAlternatives = 4
@@ -92,7 +89,7 @@ func Compare(it Item) Comparison {
 		if offers[i].Comparable != offers[j].Comparable {
 			return offers[i].Comparable
 		}
-		return offers[i].Compare < offers[j].Compare
+		return offers[i].Compare.Cmp(offers[j].Compare) < 0
 	})
 	if !offers[0].Comparable {
 		return c
@@ -100,12 +97,13 @@ func Compare(it Item) Comparison {
 	c.Cheapest = &offers[0]
 	// Totals per store: same amount of product everywhere (cheapest pack size x quantity) in unit
 	// mode, one pack x quantity in price mode.
-	total := func(o Offer) float64 { return *o.Product.Latest.Price * float64(it.Quantity) }
-	if c.CompareBy == "unit_price" && c.Cheapest.Compare > 0 {
-		ref := *c.Cheapest.Product.Latest.Price / c.Cheapest.Compare
-		r := math.Round(ref*1000) / 1000
+	qty := int64(it.Quantity)
+	total := func(o Offer) Decimal { return o.Product.Latest.Price.MulInt(qty).Round(2) }
+	if c.CompareBy == "unit_price" && c.Cheapest.Compare.Sign() > 0 {
+		cheapPrice, cheapUnit := *c.Cheapest.Product.Latest.Price, c.Cheapest.Compare
+		r := cheapPrice.MulDiv(Dec(1, 1), cheapUnit, 3)
 		c.RefAmount = &r
-		total = func(o Offer) float64 { return o.Compare * ref * float64(it.Quantity) }
+		total = func(o Offer) Decimal { return o.Compare.MulDiv(cheapPrice.MulInt(qty), cheapUnit, 2) }
 	}
 
 	idx := map[string]int{}
@@ -119,7 +117,7 @@ func Compare(it Item) Comparison {
 			c.ByStore = append(c.ByStore, StoreBest{
 				StoreID:      o.Product.StoreID,
 				Offer:        o,
-				Total:        round2(total(o)),
+				Total:        total(o),
 				Alternatives: []Offer{},
 				Matches:      1,
 			})
@@ -133,12 +131,12 @@ func Compare(it Item) Comparison {
 	}
 	if len(c.ByStore) > 1 {
 		lo, hi := c.ByStore[0].Offer.Compare, c.ByStore[len(c.ByStore)-1].Offer.Compare
-		if hi > 0 {
-			pct := math.Round((hi-lo)/hi*1000) / 10
+		if hi.Sign() > 0 {
+			pct := hi.Sub(lo).MulDiv(Dec(100, 1), hi, 1)
 			c.SavingsPct = &pct
 		}
 		if c.CompareBy == "price" {
-			s := round2((hi - lo) * float64(it.Quantity))
+			s := hi.Sub(lo).MulInt(qty).Round(2)
 			c.Savings = &s
 		}
 	}
@@ -150,14 +148,14 @@ func Compare(it Item) Comparison {
 // store totals are comparable; Missing says how many items a store's total leaves out.
 type Basket struct {
 	Stores  []BasketStore
-	BestMix float64
+	BestMix Decimal
 	Items   int
 }
 
 // BasketStore totals one store across all items.
 type BasketStore struct {
 	StoreID  string
-	Total    float64
+	Total    Decimal
 	Covered  int // how many items this store has a price for
 	Missing  int
 	Cheapest int // how many items are cheapest here
@@ -168,7 +166,7 @@ func BuildBasket(cs []Comparison) Basket {
 	b := Basket{Items: len(cs), Stores: []BasketStore{}}
 	for _, c := range cs {
 		if len(c.ByStore) > 0 {
-			b.BestMix += c.ByStore[0].Total
+			b.BestMix = b.BestMix.Add(c.ByStore[0].Total)
 		}
 		for i, sb := range c.ByStore {
 			t := totals[sb.StoreID]
@@ -176,7 +174,7 @@ func BuildBasket(cs []Comparison) Basket {
 				t = &BasketStore{StoreID: sb.StoreID}
 				totals[sb.StoreID] = t
 			}
-			t.Total += sb.Total
+			t.Total = t.Total.Add(sb.Total)
 			t.Covered++
 			if i == 0 {
 				t.Cheapest++
@@ -184,7 +182,6 @@ func BuildBasket(cs []Comparison) Basket {
 		}
 	}
 	for _, t := range totals {
-		t.Total = round2(t.Total)
 		t.Missing = len(cs) - t.Covered
 		b.Stores = append(b.Stores, *t)
 	}
@@ -192,9 +189,8 @@ func BuildBasket(cs []Comparison) Basket {
 		if b.Stores[i].Cheapest != b.Stores[j].Cheapest {
 			return b.Stores[i].Cheapest > b.Stores[j].Cheapest
 		}
-		return b.Stores[i].Total < b.Stores[j].Total
+		return b.Stores[i].Total.Cmp(b.Stores[j].Total) < 0
 	})
-	b.BestMix = round2(b.BestMix)
 	return b
 }
 
@@ -222,11 +218,10 @@ func RankSuggestions(it Item, cands []Product, limit int) []Product {
 }
 
 func sizeClose(a, b Product) bool {
-	if a.Quantity == nil || b.Quantity == nil || a.Unit == nil || b.Unit == nil || *a.Unit != *b.Unit || *a.Quantity == 0 {
+	if a.Quantity == nil || b.Quantity == nil || a.Unit == nil || b.Unit == nil || *a.Unit != *b.Unit || a.Quantity.Sign() <= 0 {
 		return false
 	}
-	r := *b.Quantity / *a.Quantity
-	return r >= 0.8 && r <= 1.25
+	// 0.8 <= b/a <= 1.25, without dividing
+	bq := b.Quantity.MulInt(100)
+	return bq.Cmp(a.Quantity.MulInt(80)) >= 0 && bq.Cmp(a.Quantity.MulInt(125)) <= 0
 }
-
-func round2(f float64) float64 { return math.Round(f*100) / 100 }

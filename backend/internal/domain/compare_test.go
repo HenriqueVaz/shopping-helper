@@ -1,10 +1,12 @@
 package domain
 
 import (
+	"strconv"
 	"testing"
 )
 
-func f(v float64) *float64 { return &v }
+// f turns a float literal into a decimal, to keep the tables short.
+func f(v float64) *Decimal { return dp(strconv.FormatFloat(v, 'f', -1, 64)) }
 func s(v string) *string   { return &v }
 
 func prod(storeID string, price, unitPrice float64, unit string) Product {
@@ -33,10 +35,10 @@ func TestCompareUsesUnitPriceForEquivalents(t *testing.T) {
 		t.Fatalf("by_store order = %+v", c.ByStore)
 	}
 	// totals compare the same amount everywhere: the cheapest pack (6 L) x quantity 2
-	if c.RefAmount == nil || *c.RefAmount != 6 {
+	if c.RefAmount == nil || c.RefAmount.String() != "6" {
 		t.Fatalf("ref_amount = %v", c.RefAmount)
 	}
-	if c.ByStore[0].Total != 9.6 || c.ByStore[1].Total != 10.44 {
+	if c.ByStore[0].Total.String() != "9.6" || c.ByStore[1].Total.String() != "10.44" {
 		t.Fatalf("totals = %v / %v", c.ByStore[0].Total, c.ByStore[1].Total)
 	}
 }
@@ -54,16 +56,16 @@ func TestCompareUsesDominantUnitAndKeepsOthersAside(t *testing.T) {
 	if c.CompareBy != "unit_price" || c.Unit != "kg" {
 		t.Fatalf("got %s / %s", c.CompareBy, c.Unit)
 	}
-	if c.Cheapest.Product.StoreID != "auchan" || c.Cheapest.Compare != 4 {
+	if c.Cheapest.Product.StoreID != "auchan" || c.Cheapest.Compare.String() != "4" {
 		t.Fatalf("cheapest = %+v", c.Cheapest)
 	}
 	if len(c.ByStore) != 2 || c.ByStore[1].StoreID != "continente" {
 		t.Fatalf("by_store = %+v", c.ByStore)
 	}
-	if c.ByStore[0].Matches != 2 || len(c.ByStore[0].Alternatives) != 1 || c.ByStore[0].Alternatives[0].Compare != 5 {
+	if c.ByStore[0].Matches != 2 || len(c.ByStore[0].Alternatives) != 1 || c.ByStore[0].Alternatives[0].Compare.String() != "5" {
 		t.Fatalf("auchan alternatives = %+v", c.ByStore[0])
 	}
-	if c.SavingsPct == nil || *c.SavingsPct != 50 {
+	if c.SavingsPct == nil || c.SavingsPct.String() != "50" {
 		t.Fatalf("savings pct = %v", c.SavingsPct)
 	}
 }
@@ -87,7 +89,7 @@ func TestCompareFallsBackToPriceWithoutUnitPrices(t *testing.T) {
 	if c.CompareBy != "price" || c.Cheapest.Product.StoreID != "lidl" {
 		t.Fatalf("got %s / %s", c.CompareBy, c.Cheapest.Product.StoreID)
 	}
-	if c.Savings == nil || *c.Savings != 1 {
+	if c.Savings == nil || c.Savings.String() != "1" {
 		t.Fatalf("savings = %v", c.Savings)
 	}
 }
@@ -110,23 +112,23 @@ func TestBuildBasket(t *testing.T) {
 	b := Compare(Item{Quantity: 3, Products: []Product{prod("continente", 3, 3, "kg"), prod("auchan", 1, 1, "kg")}})
 	c := Compare(Item{Quantity: 1, Products: []Product{prod("continente", 5, 5, "un")}})
 	bk := BuildBasket([]Comparison{a, b, c})
-	if bk.BestMix != 1+3+5 {
+	if bk.BestMix.String() != "9" {
 		t.Fatalf("best mix = %v", bk.BestMix)
 	}
 	// continente is cheapest for a and c, auchan for b
-	if bk.Stores[0].StoreID != "continente" || bk.Stores[0].Total != 15 || bk.Stores[0].Missing != 0 || bk.Stores[0].Cheapest != 2 {
+	if bk.Stores[0].StoreID != "continente" || bk.Stores[0].Total.String() != "15" || bk.Stores[0].Missing != 0 || bk.Stores[0].Cheapest != 2 {
 		t.Fatalf("continente = %+v", bk.Stores[0])
 	}
-	if bk.Stores[1].StoreID != "auchan" || bk.Stores[1].Total != 5 || bk.Stores[1].Missing != 1 || bk.Stores[1].Cheapest != 1 {
+	if bk.Stores[1].StoreID != "auchan" || bk.Stores[1].Total.String() != "5" || bk.Stores[1].Missing != 1 || bk.Stores[1].Cheapest != 1 {
 		t.Fatalf("auchan = %+v", bk.Stores[1])
 	}
 }
 
 func TestRankSuggestions(t *testing.T) {
-	one := 1.0
+	one := Dec(1, 1)
 	l := "l"
 	it := Item{Products: []Product{{Quantity: &one, Unit: &l}}}
-	sameSize, otherSize := 1.0, 6.0
+	sameSize, otherSize := Dec(1, 1), Dec(6, 1)
 	cands := []Product{
 		{ID: 1, Score: 0.6, MatchedBy: "name", Quantity: &otherSize, Unit: &l},
 		{ID: 2, Score: 0.5, MatchedBy: "name", Quantity: &sameSize, Unit: &l},
@@ -152,13 +154,13 @@ func TestBuildBasketBreaksTiesByTotal(t *testing.T) {
 	b := Compare(Item{Quantity: 1, Products: []Product{prod("continente", 9, 9, "kg"), prod("auchan", 1, 1, "kg")}})
 	bk := BuildBasket([]Comparison{a, b})
 	// one cheapest item each: the store with the lower total comes first
-	if bk.Stores[0].StoreID != "auchan" || bk.Stores[0].Total != 3 || bk.Stores[1].Total != 10 {
+	if bk.Stores[0].StoreID != "auchan" || bk.Stores[0].Total.String() != "3" || bk.Stores[1].Total.String() != "10" {
 		t.Fatalf("stores = %+v", bk.Stores)
 	}
 }
 
 func TestRankSuggestionsLimitAndUnknownSizes(t *testing.T) {
-	one, zero := 1.0, 0.0
+	one, zero := Dec(1, 1), Decimal{}
 	l, kg := "l", "kg"
 	it := Item{Products: []Product{{Quantity: &zero, Unit: &l}, {Quantity: &one, Unit: &kg}, {}}}
 	cands := []Product{

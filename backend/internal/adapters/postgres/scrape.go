@@ -20,6 +20,18 @@ func numeric(d *domain.Decimal) *string {
 	return &s
 }
 
+// decimal reads a numeric column selected as text. Postgres numeric text is always plain digits.
+func decimal(s *string) *domain.Decimal {
+	if s == nil {
+		return nil
+	}
+	d, ok := domain.ParseDecimal(*s)
+	if !ok {
+		panic("postgres: unexpected numeric text " + *s)
+	}
+	return &d
+}
+
 // UpsertCatalogue adds products found in sitemaps and marks known ones as seen; names from earlier
 // scrapes are kept.
 func (db *DB) UpsertCatalogue(ctx context.Context, entries []domain.CatalogueEntry) (int, error) {

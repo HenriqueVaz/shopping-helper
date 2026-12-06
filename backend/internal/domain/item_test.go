@@ -70,17 +70,17 @@ func TestManualPriceValidate(t *testing.T) {
 		known bool
 		want  string
 	}{
-		{ManualPrice{Price: 1}, false, "unknown store_id"},
-		{ManualPrice{Price: 0}, true, "price must be between 0 and 10000"},
-		{ManualPrice{Price: 10000}, true, "price must be between 0 and 10000"},
-		{ManualPrice{Price: 1, Unit: ptr("g")}, true, "unit must be kg, l or un"},
-		{ManualPrice{Price: 1, PerUnit: true}, true, "unit is required with quantity or per_unit"},
-		{ManualPrice{Price: 1, Quantity: ptr(0.5)}, true, "unit is required with quantity or per_unit"},
-		{ManualPrice{Price: 1, Quantity: ptr(0.0), Unit: kg}, true, "quantity must be between 0 and 1000"},
-		{ManualPrice{Price: 1, Quantity: ptr(1001.0), Unit: kg}, true, "quantity must be between 0 and 1000"},
-		{ManualPrice{Price: 1, Name: strings.Repeat("x", 201)}, true, "name is too long"},
-		{ManualPrice{Price: 1, Quantity: ptr(0.5), Unit: ptr("l")}, true, ""},
-		{ManualPrice{Price: 1, PerUnit: true, Unit: ptr("un")}, true, ""},
+		{ManualPrice{Price: *f(1)}, false, "unknown store_id"},
+		{ManualPrice{Price: *f(0)}, true, "price must be between 0 and 10000"},
+		{ManualPrice{Price: *f(10000)}, true, "price must be between 0 and 10000"},
+		{ManualPrice{Price: *f(1), Unit: ptr("g")}, true, "unit must be kg, l or un"},
+		{ManualPrice{Price: *f(1), PerUnit: true}, true, "unit is required with quantity or per_unit"},
+		{ManualPrice{Price: *f(1), Quantity: f(0.5)}, true, "unit is required with quantity or per_unit"},
+		{ManualPrice{Price: *f(1), Quantity: f(0.0), Unit: kg}, true, "quantity must be between 0 and 1000"},
+		{ManualPrice{Price: *f(1), Quantity: f(1001.0), Unit: kg}, true, "quantity must be between 0 and 1000"},
+		{ManualPrice{Price: *f(1), Name: strings.Repeat("x", 201)}, true, "name is too long"},
+		{ManualPrice{Price: *f(1), Quantity: f(0.5), Unit: ptr("l")}, true, ""},
+		{ManualPrice{Price: *f(1), PerUnit: true, Unit: ptr("un")}, true, ""},
 	}
 	for _, c := range cases {
 		err := c.m.Validate(c.known)
@@ -92,17 +92,17 @@ func TestManualPriceValidate(t *testing.T) {
 
 func TestManualPriceUnitPrice(t *testing.T) {
 	kg := ptr("kg")
-	if up := (ManualPrice{Price: 1.99, PerUnit: true, Unit: kg}).UnitPrice(); up == nil || *up != 1.99 {
+	if up := (ManualPrice{Price: *f(1.99), PerUnit: true, Unit: kg}).UnitPrice(); up == nil || up.String() != "1.99" {
 		t.Fatalf("per kg: %v", up)
 	}
-	m := ManualPrice{Price: 1.30, Quantity: ptr(0.5), Unit: kg}
-	if *m.PackSize() != 0.5 || *m.UnitPrice() != 2.6 {
+	m := ManualPrice{Price: *f(1.30), Quantity: f(0.5), Unit: kg}
+	if m.PackSize().String() != "0.5" || m.UnitPrice().String() != "2.6" {
 		t.Fatalf("pack: %v %v", *m.PackSize(), *m.UnitPrice())
 	}
-	if (ManualPrice{Price: 1}).UnitPrice() != nil || (ManualPrice{Price: 1, Quantity: ptr(0.5)}).UnitPrice() != nil {
+	if (ManualPrice{Price: *f(1)}).UnitPrice() != nil || (ManualPrice{Price: *f(1), Quantity: f(0.5)}).UnitPrice() != nil {
 		t.Fatal("no unit price without size and unit")
 	}
-	if (ManualPrice{Price: 1, Quantity: ptr(0.0), Unit: kg}).UnitPrice() != nil {
+	if (ManualPrice{Price: *f(1), Quantity: f(0.0), Unit: kg}).UnitPrice() != nil {
 		t.Fatal("no unit price for a zero size")
 	}
 }

@@ -264,12 +264,12 @@ func (db *DB) SetManualPrice(ctx context.Context, userID, itemID int64, in domai
 		ON CONFLICT (store_id, store_sku) DO UPDATE SET
 			name = EXCLUDED.name, quantity = EXCLUDED.quantity, unit = EXCLUDED.unit,
 			active = true, last_seen = now(), last_scraped = now()
-		RETURNING id`, in.StoreID, itemID, in.Name, qty, in.Unit).Scan(&pid)
+		RETURNING id`, in.StoreID, itemID, in.Name, numeric(qty), in.Unit).Scan(&pid)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO prices (product_id, price, unit_price, unit, available) VALUES ($1, $2, $3, $4, true)`,
-		pid, in.Price, unitPrice, in.Unit); err != nil {
+		pid, in.Price.String(), numeric(unitPrice), in.Unit); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO item_products (item_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, itemID, pid); err != nil {
