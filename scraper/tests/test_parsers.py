@@ -129,3 +129,14 @@ def test_auchan_sold_by_kg_is_priced_per_kg():
     p = STORES["auchan"].parse_product(html, "https://example/")
     assert p.name == "PEITO DE FRANGO KG"
     assert (p.quantity, p.unit, p.unit_price) == (Decimal(1), "kg", p.price)
+
+
+def test_auchan_unit_price_equal_to_pack_price_is_recomputed():
+    # Auchan sometimes shows a small pack's shelf price as its price per kg / L
+    html = (FIX / "auchan_regular.html").read_text(encoding="utf-8")
+    html = html.replace("Leite Corporal Body Milk Nutritivo NIVEA 250 ml", "Queijo Mozzarella sem lactose 100 ml")
+    good = STORES["auchan"].parse_product(html, "https://example/")
+    assert good.unit_price == Decimal("14.24")  # a plausible per-litre figure is kept as shown
+
+    bad = STORES["auchan"].parse_product(html.replace("14.24 €/Lt", "3.56 €/Lt"), "https://example/")
+    assert bad.unit_price == Decimal("35.6")  # 3.56 for 100 ml

@@ -6,7 +6,7 @@ from decimal import Decimal
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from ..models import ProductSnapshot
-from ..units import parse_unit_price
+from ..units import parse_quantity, parse_unit_price
 from .base import (
     ParseError,
     ProductGone,
@@ -77,6 +77,14 @@ class Auchan(Store):
         up = parse_unit_price(text_of(tree, ".auc-measures--price-per-unit"))
         if up:
             snap.unit_price, snap.unit = up
+        size = parse_quantity(snap.name)
+        if (
+            snap.unit_price is not None and snap.price is not None and size and size.unit == snap.unit
+            and snap.unit_price == snap.price and size.amount not in (0, 1)
+        ):
+            # some pages show the pack's shelf price as its €/kg ("MOZZARELLA ... 100G": 1.69 "€/kg");
+            # recompute it from the pack size in the name
+            snap.unit_price = (snap.price / size.amount).quantize(Decimal("0.0001"))
         if SOLD_BY_KG.search(snap.name) and snap.price is not None:
             # loose produce and butcher cuts ("TOMATE RAMA KG", "PEITO DE FRANGO KG") are priced per kg;
             # the page's per-unit figure, when present, is per "un" and would hide them from €/kg comparisons
