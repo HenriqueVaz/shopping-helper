@@ -19,5 +19,16 @@
       "Edit(./.env)",
       "Edit(./.env.*)"
     ]
+  },
+  "extraKnownMarketplaces": {
+    "ai-harness": {
+      "source": {
+        "source": "github",
+        "repo": "HenriqueVaz/ai-harness"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "harness@ai-harness": true
   }
 }
