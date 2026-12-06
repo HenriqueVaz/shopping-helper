@@ -1,41 +1,43 @@
-// Package match decides which matched product is cheapest for a shopping-list item, per store and overall.
-package match
+package domain
+
+// Compare, BuildBasket and RankSuggestions decide which matched product is cheapest for a
+// shopping-list item, per store and overall.
 
 import (
 	"math"
 	"sort"
-
-	"github.com/HenriqueVaz/shopping-helper/backend/internal/store"
 )
 
 // Offer is one product of an item with the figure used to compare it.
 type Offer struct {
-	Product    store.Product `json:"product"`
-	Compare    float64       `json:"compare"`    // value used for ranking (unit price or shelf price)
-	CompareBy  string        `json:"compare_by"` // "unit_price" or "price"
-	Comparable bool          `json:"comparable"` // false when sold in another unit than the item's comparison unit
+	Product    Product
+	Compare    float64 // value used for ranking (unit price or shelf price)
+	CompareBy  string  // "unit_price" or "price"
+	Comparable bool    // false when sold in another unit than the item's comparison unit
 }
 
+// StoreBest is the cheapest comparable offer of one store for an item.
 type StoreBest struct {
-	StoreID      string  `json:"store_id"`
-	Offer        Offer   `json:"offer"`
-	Total        float64 `json:"total"`        // pack price x item quantity
-	Alternatives []Offer `json:"alternatives"` // next cheapest matches in the same store
-	Matches      int     `json:"matches"`      // matched products with a comparable price in this store
+	StoreID      string
+	Offer        Offer
+	Total        float64 // pack price x item quantity
+	Alternatives []Offer // next cheapest matches in the same store
+	Matches      int     // matched products with a comparable price in this store
 }
 
+// Comparison is an item with its offers ranked, per store and overall.
 type Comparison struct {
-	Item       store.Item  `json:"item"`
-	Cheapest   *Offer      `json:"cheapest"`
-	ByStore    []StoreBest `json:"by_store"`
-	CompareBy  string      `json:"compare_by"`
-	Unit       string      `json:"unit,omitempty"`        // unit of the unit price comparison (kg, l, un)
-	Savings    *float64    `json:"savings,omitempty"`     // cheapest vs dearest store, for the item quantity (price mode)
-	SavingsPct *float64    `json:"savings_pct,omitempty"` // cheapest vs dearest store best, in percent
-	Unpriced   int         `json:"unpriced"`              // matched products still waiting for a price
+	Item       Item
+	Cheapest   *Offer
+	ByStore    []StoreBest
+	CompareBy  string
+	Unit       string   // unit of the unit price comparison (kg, l, un)
+	Savings    *float64 // cheapest vs dearest store, for the item quantity (price mode)
+	SavingsPct *float64 // cheapest vs dearest store best, in percent
+	Unpriced   int      // matched products still waiting for a price
 	// RefAmount is the amount (in Unit) each store's total is priced for: the cheapest pack's size,
 	// so per-store totals compare the same quantity of product. Absent in price mode.
-	RefAmount *float64 `json:"ref_amount,omitempty"`
+	RefAmount *float64
 }
 
 const maxAlternatives = 4
@@ -43,9 +45,9 @@ const maxAlternatives = 4
 // Compare ranks an item's matched products. Products are compared by price per kg / l / un in the
 // item's unit, or else the unit most of its priced matches use; products in other units are kept but
 // not ranked against them. Without any unit prices it falls back to the shelf price.
-func Compare(it store.Item) Comparison {
+func Compare(it Item) Comparison {
 	c := Comparison{Item: it, ByStore: []StoreBest{}, CompareBy: "price"}
-	priced := []store.Product{}
+	priced := []Product{}
 	for _, p := range it.Products {
 		if p.Latest != nil && p.Latest.Available && p.Latest.Price != nil {
 			priced = append(priced, p)
@@ -147,17 +149,18 @@ func Compare(it store.Item) Comparison {
 // Items compared by unit price count the same amount of product in every store (see RefAmount), so
 // store totals are comparable; Missing says how many items a store's total leaves out.
 type Basket struct {
-	Stores  []BasketStore `json:"stores"`
-	BestMix float64       `json:"best_mix"`
-	Items   int           `json:"items"`
+	Stores  []BasketStore
+	BestMix float64
+	Items   int
 }
 
+// BasketStore totals one store across all items.
 type BasketStore struct {
-	StoreID  string  `json:"store_id"`
-	Total    float64 `json:"total"`
-	Covered  int     `json:"covered"` // how many items this store has a price for
-	Missing  int     `json:"missing"`
-	Cheapest int     `json:"cheapest"` // how many items are cheapest here
+	StoreID  string
+	Total    float64
+	Covered  int // how many items this store has a price for
+	Missing  int
+	Cheapest int // how many items are cheapest here
 }
 
 func BuildBasket(cs []Comparison) Basket {
@@ -197,7 +200,7 @@ func BuildBasket(cs []Comparison) Basket {
 
 // RankSuggestions refines database candidates: barcode matches first, then name similarity
 // boosted when the pack size is close to one of the item's products.
-func RankSuggestions(it store.Item, cands []store.Product, limit int) []store.Product {
+func RankSuggestions(it Item, cands []Product, limit int) []Product {
 	for i := range cands {
 		c := &cands[i]
 		if c.MatchedBy == "barcode" {
@@ -218,7 +221,7 @@ func RankSuggestions(it store.Item, cands []store.Product, limit int) []store.Pr
 	return cands
 }
 
-func sizeClose(a, b store.Product) bool {
+func sizeClose(a, b Product) bool {
 	if a.Quantity == nil || b.Quantity == nil || a.Unit == nil || b.Unit == nil || *a.Unit != *b.Unit || *a.Quantity == 0 {
 		return false
 	}
