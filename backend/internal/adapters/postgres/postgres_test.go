@@ -111,8 +111,8 @@ func TestCatalogueReads(t *testing.T) {
 	}
 
 	p, err := db.Product(ctx, 2)
-	if err != nil || p.Name != "Leite Meio-Gordo Mimosa 1 L" || *p.EAN != "5601" || *p.Quantity != 1 ||
-		!p.Latest.OnPromo || *p.Latest.RegularPrice != 1.05 || p.Latest.PromoEnds == nil {
+	if err != nil || p.Name != "Leite Meio-Gordo Mimosa 1 L" || *p.EAN != "5601" || p.Quantity.String() != "1" ||
+		!p.Latest.OnPromo || p.Latest.RegularPrice.String() != "1.05" || p.Latest.PromoEnds == nil {
 		t.Fatalf("product: %+v %+v, %v", p, p.Latest, err)
 	}
 	if _, err := db.Product(ctx, 999); !errors.Is(err, domain.ErrNotFound) {
@@ -120,7 +120,7 @@ func TestCatalogueReads(t *testing.T) {
 	}
 
 	hist, err := db.PriceHistory(ctx, 1, 30)
-	if err != nil || len(hist) != 2 || *hist[0].Price != 0.99 {
+	if err != nil || len(hist) != 2 || hist[0].Price.String() != "0.99" {
 		t.Fatalf("history: %+v, %v", hist, err)
 	}
 	if hist, _ := db.PriceHistory(ctx, 1, 5); len(hist) != 1 {
@@ -258,7 +258,7 @@ func TestOtherUsersItemsAreNotFound(t *testing.T) {
 		"unlink":  db.UnlinkProduct(ctx, user, id, 1),
 		"exclude": db.ExcludeProduct(ctx, user, id, 1),
 		"clear":   db.ClearExclusions(ctx, user, id),
-		"manual":  db.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: 1}),
+		"manual":  db.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: domain.Dec(1, 1)}),
 	}
 	for name, err := range checks {
 		if !errors.Is(err, domain.ErrNotFound) {
@@ -276,7 +276,7 @@ func TestManualPrices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := domain.ManualPrice{StoreID: "mercadona", Name: "Leite Hacendado", Price: 0.85, Quantity: ptr(1.0), Unit: ptr("l")}
+	m := domain.ManualPrice{StoreID: "mercadona", Name: "Leite Hacendado", Price: domain.Dec(85, 100), Quantity: ptr(domain.Dec(1, 1)), Unit: ptr("l")}
 	if err := db.SetManualPrice(ctx, user, id, m); err != nil {
 		t.Fatal(err)
 	}
@@ -286,16 +286,16 @@ func TestManualPrices(t *testing.T) {
 			manual = p
 		}
 	}
-	if manual.StoreID != "mercadona" || manual.Name != "Leite Hacendado" || *manual.Latest.UnitPrice != 0.85 {
+	if manual.StoreID != "mercadona" || manual.Name != "Leite Hacendado" || manual.Latest.UnitPrice.String() != "0.85" {
 		t.Fatalf("manual product: %+v %+v", manual, manual.Latest)
 	}
 	// a second price for the same store replaces the first in the comparison
-	m.Price, m.Quantity, m.PerUnit = 0.80, nil, true
+	m.Price, m.Quantity, m.PerUnit = domain.Dec(80, 100), nil, true
 	if err := db.SetManualPrice(ctx, user, id, m); err != nil {
 		t.Fatal(err)
 	}
 	p, _ := db.Product(ctx, manual.ID)
-	if *p.Latest.Price != 0.80 || *p.Quantity != 1 {
+	if p.Latest.Price.String() != "0.8" || p.Quantity.String() != "1" {
 		t.Fatalf("replaced price: %+v %+v", p, p.Latest)
 	}
 	// excluding a manual product retires it instead of recording an exclusion
@@ -316,7 +316,7 @@ func TestManualPrices(t *testing.T) {
 	if p, _ := db.Product(ctx, manual.ID); productIDs(itemByID(t, db, id))[manual.ID] || false {
 		t.Fatalf("manual product still linked: %+v", p)
 	}
-	if err := db.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "nope", Price: 1}); err == nil {
+	if err := db.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "nope", Price: domain.Dec(1, 1)}); err == nil {
 		t.Fatal("unknown store should violate the foreign key")
 	}
 }

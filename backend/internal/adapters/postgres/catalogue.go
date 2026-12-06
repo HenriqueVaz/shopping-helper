@@ -85,27 +85,28 @@ func (db *DB) Migrate(ctx context.Context, dir string) error {
 }
 
 const productCols = `p.id, p.store_id, p.store_sku, p.url, p.name, p.brand, p.ean, p.category, p.image_url,
-	p.quantity::float8, p.unit, p.manual,
-	lp.scraped_at, lp.price::float8, lp.regular_price::float8, lp.unit_price::float8, lp.unit,
+	p.quantity::text, p.unit, p.manual,
+	lp.scraped_at, lp.price::text, lp.regular_price::text, lp.unit_price::text, lp.unit,
 	lp.on_promo, lp.promo_label, lp.promo_ends::timestamptz, lp.available`
 
 func scanProduct(row pgx.Row, extra ...any) (domain.Product, error) {
 	var p domain.Product
 	var (
-		at                        *time.Time
-		price, regular, unitPrice *float64
-		unit, label               *string
-		onPromo, available        *bool
-		ends                      *time.Time
+		at                             *time.Time
+		qty, price, regular, unitPrice *string
+		unit, label                    *string
+		onPromo, available             *bool
+		ends                           *time.Time
 	)
 	dest := []any{&p.ID, &p.StoreID, &p.SKU, &p.URL, &p.Name, &p.Brand, &p.EAN, &p.Category, &p.ImageURL,
-		&p.Quantity, &p.Unit, &p.Manual, &at, &price, &regular, &unitPrice, &unit, &onPromo, &label, &ends, &available}
+		&qty, &p.Unit, &p.Manual, &at, &price, &regular, &unitPrice, &unit, &onPromo, &label, &ends, &available}
 	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return p, err
 	}
+	p.Quantity = decimal(qty)
 	if at != nil {
-		p.Latest = &domain.Price{ScrapedAt: *at, Price: price, RegularPrice: regular, UnitPrice: unitPrice, Unit: unit,
+		p.Latest = &domain.Price{ScrapedAt: *at, Price: decimal(price), RegularPrice: decimal(regular), UnitPrice: decimal(unitPrice), Unit: unit,
 			OnPromo: deref(onPromo), PromoLabel: label, PromoEnds: ends, Available: deref(available)}
 	}
 	return p, nil
@@ -196,7 +197,7 @@ func (db *DB) Product(ctx context.Context, id int64) (domain.Product, error) {
 // PriceHistory returns a product's prices over the last days, oldest first.
 func (db *DB) PriceHistory(ctx context.Context, productID int64, days int) ([]domain.Price, error) {
 	rows, err := db.Pool.Query(ctx, `
-		SELECT scraped_at, price::float8, regular_price::float8, unit_price::float8, unit, on_promo, promo_label,
+		SELECT scraped_at, price::text, regular_price::text, unit_price::text, unit, on_promo, promo_label,
 		       promo_ends::timestamptz, available
 		FROM prices WHERE product_id = $1 AND scraped_at > now() - make_interval(days => $2)
 		ORDER BY scraped_at`, productID, days)
@@ -205,7 +206,9 @@ func (db *DB) PriceHistory(ctx context.Context, productID int64, days int) ([]do
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (domain.Price, error) {
 		var p domain.Price
-		err := r.Scan(&p.ScrapedAt, &p.Price, &p.RegularPrice, &p.UnitPrice, &p.Unit, &p.OnPromo, &p.PromoLabel, &p.PromoEnds, &p.Available)
+		var price, regular, unitPrice *string
+		err := r.Scan(&p.ScrapedAt, &price, &regular, &unitPrice, &p.Unit, &p.OnPromo, &p.PromoLabel, &p.PromoEnds, &p.Available)
+		p.Price, p.RegularPrice, p.UnitPrice = decimal(price), decimal(regular), decimal(unitPrice)
 		return p, err
 	})
 }

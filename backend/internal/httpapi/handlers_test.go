@@ -53,7 +53,7 @@ func decode(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 
 func TestRoutesHappyPath(t *testing.T) {
 	f, h, logs := fakeServer(t)
-	price, regular, unitPrice, ends := 0.89, 1.05, 0.89, time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	price, regular, unitPrice, ends := domain.Dec(89, 100), domain.Dec(105, 100), domain.Dec(89, 100), time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	l := "l"
 	f.Products[1] = domain.Product{ID: 1, StoreID: "auchan", Name: "Leite", Unit: &l, Latest: &domain.Price{
 		Price: &price, RegularPrice: &regular, UnitPrice: &unitPrice, Unit: &l, OnPromo: true, PromoEnds: &ends, Available: true}}
@@ -117,6 +117,8 @@ func TestBadRequests(t *testing.T) {
 		{"PATCH", "/api/items/1", `{`, "invalid JSON: unexpected EOF"},
 		{"POST", "/api/items/1/products", `[]`, "invalid JSON"},
 		{"POST", "/api/items/1/manual-prices", `x`, "invalid JSON"},
+		{"POST", "/api/items/1/manual-prices", `{"store_id":"lidl","price":1e2}`, "invalid JSON: invalid number 1e2"},
+		{"POST", "/api/items/1/manual-prices", `{"store_id":"lidl","price":null}`, "price must be between 0 and 10000"},
 		{"POST", "/api/items/1/exclusions", `x`, "invalid JSON"},
 		{"POST", "/api/items/bulk", `x`, "invalid JSON"},
 		{"POST", "/api/items", `{"name":""}`, "name cannot be empty"},

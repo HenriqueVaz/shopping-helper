@@ -29,9 +29,9 @@ type Store struct {
 // Price is one price observation of a product.
 type Price struct {
 	ScrapedAt    time.Time
-	Price        *float64 // what you pay now; nil when unavailable
-	RegularPrice *float64 // price before discount, only when on promotion
-	UnitPrice    *float64 // price per kg / l / un
+	Price        *Decimal // what you pay now; nil when unavailable
+	RegularPrice *Decimal // price before discount, only when on promotion
+	UnitPrice    *Decimal // price per kg / l / un
 	Unit         *string
 	OnPromo      bool
 	PromoLabel   *string
@@ -50,7 +50,7 @@ type Product struct {
 	EAN       *string
 	Category  *string
 	ImageURL  *string
-	Quantity  *float64 // pack size in Unit
+	Quantity  *Decimal // pack size in Unit
 	Unit      *string  // kg, l or un
 	Latest    *Price
 	Score     float64 // search / suggestion relevance

@@ -81,6 +81,35 @@ func (d Decimal) Div(o Decimal) Decimal {
 	return Decimal{roundDiv(n, big.NewInt(o.units))}
 }
 
+// Add returns d + o.
+func (d Decimal) Add(o Decimal) Decimal { return Decimal{d.units + o.units} }
+
+// MulInt returns d × n.
+func (d Decimal) MulInt(n int64) Decimal { return Decimal{d.units * n} }
+
+// MulDiv returns d × num / den rounded once, half up, to places decimal places (0 to 4). It panics
+// if den is zero.
+func (d Decimal) MulDiv(num, den Decimal, places int) Decimal {
+	step := pow10(4 - places)
+	n := new(big.Int).Mul(big.NewInt(d.units), big.NewInt(num.units))
+	q := roundDiv(n, new(big.Int).Mul(big.NewInt(den.units), big.NewInt(step)))
+	return Decimal{q * step}
+}
+
+// Round returns d rounded half up to places decimal places (0 to 4).
+func (d Decimal) Round(places int) Decimal {
+	step := pow10(4 - places)
+	return Decimal{roundDiv(big.NewInt(d.units), big.NewInt(step)) * step}
+}
+
+func pow10(n int) int64 {
+	p := int64(1)
+	for range n {
+		p *= 10
+	}
+	return p
+}
+
 // Sub returns d − o.
 func (d Decimal) Sub(o Decimal) Decimal { return Decimal{d.units - o.units} }
 
