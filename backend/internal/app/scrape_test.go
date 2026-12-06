@@ -90,6 +90,7 @@ type fakeStore struct {
 	backfill     map[string][]domain.ScrapeTarget
 	runs         []run
 	last         map[string]*time.Time
+	blocked      map[string]bool
 	refreshes    int
 	fail         map[string]error
 }
@@ -97,7 +98,8 @@ type fakeStore struct {
 func newStore() *fakeStore {
 	return &fakeStore{deactivated: map[string][]string{}, tracked: map[string][]domain.ScrapeTarget{},
 		unscrapedNew: map[string][]domain.ScrapeTarget{}, active: map[string][]domain.ScrapeTarget{},
-		backfill: map[string][]domain.ScrapeTarget{}, last: map[string]*time.Time{}, fail: map[string]error{}}
+		backfill: map[string][]domain.ScrapeTarget{}, last: map[string]*time.Time{}, blocked: map[string]bool{},
+		fail: map[string]error{}}
 }
 
 func (s *fakeStore) UpsertCatalogue(_ context.Context, e []domain.CatalogueEntry) (int, error) {
@@ -146,6 +148,12 @@ func (s *fakeStore) FinishRun(_ context.Context, id int64, ok, errs int, last *s
 		r.lastError = *last
 	}
 	return s.fail["FinishRun"]
+}
+func (s *fakeStore) RecentlyBlocked(_ context.Context, store string, within time.Duration) (bool, error) {
+	if within != domain.BlockedPause {
+		return false, fmt.Errorf("unexpected pause %v", within)
+	}
+	return s.blocked[store], s.fail["RecentlyBlocked"]
 }
 func (s *fakeStore) LastRun(_ context.Context, kind string) (*time.Time, error) {
 	return s.last[kind], s.fail["LastRun:"+kind]
@@ -321,13 +329,27 @@ func TestRefreshOnlyNew(t *testing.T) {
 	if _, err := s.RefreshPrices(ctx, s.Sources, app.PriceOptions{OnlyNew: true}); err != nil {
 		t.Fatal(err)
 	}
-	if len(st.runs) != 1 || st.runs[0].store != "lidl" {
-		t.Fatalf("a store with nothing new gets no run: %+v", st.runs)
+	if len(st.runs) != 1 || st.runs[0].store != "lidl" || st.runs[0].kind != "new_prices" {
+		t.Fatalf("a store with nothing new gets no run; quick runs are new_prices: %+v", st.runs)
+	}
+}
+
+func TestRecentlyBlockedStoresAreLeftAlone(t *testing.T) {
+	s, st, f := newScraper()
+	st.tracked["cont"] = []domain.ScrapeTarget{target(1, "cont")}
+	st.active["lidl"] = []domain.ScrapeTarget{target(5, "lidl")}
+	f.pages["https://lidl/p/5"] = "price=1"
+	st.blocked["cont"] = true
+	if _, err := s.RefreshPrices(ctx, s.Sources, app.PriceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.urls) != 1 || f.urls[0] != "https://lidl/p/5" || len(st.runs) != 1 || st.runs[0].kind != "prices" {
+		t.Fatalf("fetched %v, runs %+v", f.urls, st.runs)
 	}
 }
 
 func TestRefreshPricesErrors(t *testing.T) {
-	for _, m := range []string{"TrackedProducts", "Unscraped", "StartRun", "FinishRun", "RefreshAllMatches", "SaveSnapshot", "Deactivate"} {
+	for _, m := range []string{"TrackedProducts", "Unscraped", "RecentlyBlocked", "StartRun", "FinishRun", "RefreshAllMatches", "SaveSnapshot", "Deactivate"} {
 		s, st, f := newScraper()
 		st.tracked["cont"] = []domain.ScrapeTarget{target(1, "cont"), target(2, "cont")}
 		f.pages["https://cont/p/1"] = "price=1"

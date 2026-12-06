@@ -14,6 +14,10 @@ import (
 // MaxBlocked is how many bot checks in a row make the scraper give up on a store for the run.
 const MaxBlocked = 5
 
+// StoppedPrefix starts the last error of a run that gave up on bot checks; RecentlyBlocked and
+// migration 005 look for it.
+const StoppedPrefix = "stopped after"
+
 const maxErrorLen = 500
 
 // Scraper is the scraping use cases: indexing catalogues, refreshing prices and scheduling both.
@@ -132,7 +136,19 @@ func (s *Scraper) RefreshPrices(ctx context.Context, sources []Source, opt Price
 		if opt.OnlyNew && len(targets) == 0 {
 			continue
 		}
-		run, err := s.Store.StartRun(ctx, src.ID(), domain.JobPrices)
+		blocked, err := s.Store.RecentlyBlocked(ctx, src.ID(), domain.BlockedPause)
+		if err != nil {
+			return unhealthy, err
+		}
+		if blocked {
+			s.Log.Info("refused us with a bot check recently; not trying again yet", "store", src.ID())
+			continue
+		}
+		kind := domain.JobPrices
+		if opt.OnlyNew {
+			kind = domain.JobNewPrices
+		}
+		run, err := s.Store.StartRun(ctx, src.ID(), kind)
 		if err != nil {
 			return unhealthy, err
 		}
@@ -213,7 +229,7 @@ func (s *Scraper) scrapeAll(ctx context.Context, src Source, targets []domain.Sc
 			s.Log.Warn("refused", "url", t.URL, "err", err)
 			if blocked >= MaxBlocked {
 				// don't keep knocking on a door that's closed to us
-				r.lastError = truncated(fmt.Sprintf("stopped after %d refused requests in a row: %s", blocked, *r.lastError))
+				r.lastError = truncated(fmt.Sprintf("%s %d refused requests in a row: %s", StoppedPrefix, blocked, *r.lastError))
 				s.Log.Warn("giving up on store for this run", "store", src.ID())
 				return r
 			}

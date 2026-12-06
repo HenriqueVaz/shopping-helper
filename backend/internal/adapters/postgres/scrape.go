@@ -152,6 +152,17 @@ func (db *DB) FinishRun(ctx context.Context, runID int64, ok, errors int, lastEr
 	return err
 }
 
+// RecentlyBlocked implements app.ScrapeStore.
+func (db *DB) RecentlyBlocked(ctx context.Context, storeID string, within time.Duration) (bool, error) {
+	var blocked bool
+	err := db.Pool.QueryRow(ctx, `
+		SELECT COALESCE((
+			SELECT COALESCE(last_error LIKE $3 || '%', false) AND started_at > now() - make_interval(secs => $2)
+			FROM scrape_runs WHERE store_id = $1 AND kind IN ('prices', 'new_prices') AND finished_at IS NOT NULL
+			ORDER BY started_at DESC LIMIT 1), false)`, storeID, within.Seconds(), app.StoppedPrefix).Scan(&blocked)
+	return blocked, err
+}
+
 // LastRun implements app.ScrapeStore.
 func (db *DB) LastRun(ctx context.Context, kind string) (*time.Time, error) {
 	var t *time.Time

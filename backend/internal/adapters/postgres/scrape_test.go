@@ -263,6 +263,72 @@ func TestPricesDeactivateDelistedAndStopOnBotCheck(t *testing.T) {
 	if fetched != app.MaxBlocked {
 		t.Fatalf("fetched %d continente pages; should give up after %d", fetched, app.MaxBlocked)
 	}
+	var kind string
+	_ = db.Pool.QueryRow(ctx, `SELECT kind FROM scrape_runs WHERE store_id = 'continente'`).Scan(&kind)
+	if kind != "new_prices" {
+		t.Fatalf("quick run recorded as %q", kind)
+	}
+
+	// and it doesn't knock again on the next quick run, or the daily one
+	p.urls = nil
+	if _, err := s.RefreshPrices(ctx, []app.Source{source("continente")}, app.PriceOptions{OnlyNew: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RefreshPrices(ctx, []app.Source{source("continente")}, app.PriceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.urls) != 0 {
+		t.Fatalf("contacted a blocked store again: %v", p.urls)
+	}
+}
+
+func TestQuickRunsDontCountAsTheDailyRun(t *testing.T) {
+	db := pgtest.DB(t)
+	url := "https://www.lidl.pt/p/gallo-azeite-subtil/p11511675"
+	if _, err := db.UpsertCatalogue(ctx, []domain.CatalogueEntry{entry("lidl", "11511675", url, "Gallo azeite subtil")}); err != nil {
+		t.Fatal(err)
+	}
+	// catalogue indexed; yesterday's daily run done; a quick "new products" run 10 minutes ago
+	pgtest.Exec(t, db, `INSERT INTO scrape_runs (store_id, kind, started_at, finished_at) VALUES
+		('lidl', 'index', now() - interval '1 day', now() - interval '1 day'),
+		('lidl', 'prices', now() - interval '1 day', now() - interval '1 day'),
+		('lidl', 'new_prices', now() - interval '10 minutes', now() - interval '10 minutes')`)
+	pgtest.Exec(t, db, `INSERT INTO items (user_id, name) VALUES (1, 'Azeite')`)
+	pgtest.Exec(t, db, `INSERT INTO item_products (item_id, product_id) SELECT i.id, p.id FROM items i, products p`)
+
+	p := &pages{html: map[string]string{url: page(t, "lidl_promo.html")}}
+	due, err := scraper(db, p).Tick(ctx, time.Now(), 0, time.UTC)
+	if err != nil || len(due) != 1 || due[0] != "prices" {
+		t.Fatalf("due %v, %v", due, err)
+	}
+	if len(p.urls) != 1 || p.urls[0] != url {
+		t.Fatalf("fetched %v", p.urls)
+	}
+}
+
+func TestMigration005ReclassifiesBlockedQuickRuns(t *testing.T) {
+	db := pgtest.DB(t)
+	pgtest.Exec(t, db, `INSERT INTO scrape_runs (store_id, kind, finished_at, ok_count, last_error) VALUES
+		('continente', 'prices', now(), 0, 'stopped after 5 refused requests in a row: x'),
+		('auchan', 'prices', now(), 3, NULL)`)
+	pgtest.Exec(t, db, `DELETE FROM schema_migrations WHERE name = '005_new_price_runs.sql'`)
+	if err := db.Migrate(ctx, pgtest.MigrationsDir()); err != nil {
+		t.Fatal(err)
+	}
+	var kinds string
+	_ = db.Pool.QueryRow(ctx, `SELECT string_agg(store_id || '=' || kind, ',' ORDER BY store_id) FROM scrape_runs`).Scan(&kinds)
+	if kinds != "auchan=prices,continente=new_prices" {
+		t.Fatalf("kinds %s", kinds)
+	}
+	if blocked, err := db.RecentlyBlocked(ctx, "auchan", time.Hour); err != nil || blocked {
+		t.Fatalf("auchan: %v %v", blocked, err)
+	}
+	if blocked, _ := db.RecentlyBlocked(ctx, "continente", time.Hour); !blocked {
+		t.Fatal("continente should be blocked")
+	}
+	if blocked, _ := db.RecentlyBlocked(ctx, "lidl", time.Hour); blocked {
+		t.Fatal("a store that never ran is not blocked")
+	}
 }
 
 func TestManualPricesAreNeverScrapedOrDeactivated(t *testing.T) {

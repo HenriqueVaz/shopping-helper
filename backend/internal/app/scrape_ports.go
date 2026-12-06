@@ -58,6 +58,9 @@ type ScrapeStore interface {
 	Unscraped(ctx context.Context, storeID string, limit int) ([]domain.ScrapeTarget, error)
 	StartRun(ctx context.Context, storeID, kind string) (int64, error)
 	FinishRun(ctx context.Context, runID int64, ok, errors int, lastError *string) error
+	// RecentlyBlocked reports whether the store's latest price run (daily or quick) gave up on
+	// bot checks less than within ago.
+	RecentlyBlocked(ctx context.Context, storeID string, within time.Duration) (bool, error)
 	// LastRun is when the latest finished run of a kind started, across stores (nil if never).
 	LastRun(ctx context.Context, kind string) (*time.Time, error)
 	// RefreshAllMatches re-matches every item against the catalogue; it returns the match count.
