@@ -3,13 +3,10 @@ SHELL := /bin/bash
 DATABASE_URL ?= postgres://postgres:postgres@localhost:55432/shopping?sslmode=disable
 export DATABASE_URL
 
-PY_COVER_MIN ?= 75
-
-.PHONY: setup db db-stop test test-go test-py lint cover run
+.PHONY: setup db db-stop test lint cover run build
 
 setup:
 	cd backend && go mod download
-	cd scraper && pip install -e ".[dev]"
 
 db: ## throwaway Postgres 16 on :55432 for the tests
 	docker run -d --rm --name shopping-test-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=shopping \
@@ -19,13 +16,8 @@ db: ## throwaway Postgres 16 on :55432 for the tests
 db-stop:
 	docker stop shopping-test-db
 
-test: test-go test-py
-
-test-go:
+test:
 	cd backend && go test ./...
-
-test-py:
-	cd scraper && pytest -q
 
 lint: ## gofmt, go vet, staticcheck and the layer rules (depguard) via golangci-lint
 	cd backend && golangci-lint run ./...
@@ -33,7 +25,9 @@ lint: ## gofmt, go vet, staticcheck and the layer rules (depguard) via golangci-
 cover: ## coverage gates: Go domain 100%, Go total 90% and the .coverage-baseline.json ratchet
 	cd backend && go test -coverpkg=./internal/... -coverprofile=coverage.out ./...
 	python3 scripts/gocover.py backend/coverage.out
-	cd scraper && pytest -q --cov=shopping_scraper --cov-report=term-missing:skip-covered --cov-fail-under=$(PY_COVER_MIN)
 
-run:
-	cd backend && go run ./cmd/api
+build: ## one binary: serve, daemon, index, prices, scrape, migrate, sitemaps
+	cd backend && go build -o ../bin/shopping ./cmd/shopping
+
+run: ## API and UI on :8080 (applies migrations)
+	cd backend && go run ./cmd/shopping serve

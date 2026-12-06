@@ -20,7 +20,7 @@ LAYERS = {
     "domain": "/internal/domain/",
     "app": "/internal/app/",
     "adapters": "/internal/adapters/",
-    "delivery": "/internal/httpapi/",
+    "delivery": ("/internal/httpapi/", "/internal/cli/"),
 }
 BASELINE = Path(__file__).resolve().parents[1] / ".coverage-baseline.json"
 
@@ -38,9 +38,10 @@ def load(profile: Path) -> dict[str, tuple[int, int]]:
     return blocks
 
 
-def percent(blocks: dict[str, tuple[int, int]], part: str = "") -> float:
-    total = sum(n for b, (n, _) in blocks.items() if part in b)
-    covered = sum(c for b, (_, c) in blocks.items() if part in b)
+def percent(blocks: dict[str, tuple[int, int]], part: str | tuple[str, ...] = "") -> float:
+    parts = (part,) if isinstance(part, str) else part
+    total = sum(n for b, (n, _) in blocks.items() if any(p in b for p in parts))
+    covered = sum(c for b, (_, c) in blocks.items() if any(p in b for p in parts))
     return round(100.0 * covered / total, 1) if total else 100.0
 
 

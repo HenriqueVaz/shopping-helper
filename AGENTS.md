@@ -8,13 +8,13 @@ working agreement for agents and humans changing the code.
 ## Layout
 
 ```
-backend/   Go 1.25 JSON API in four layers (domain, app, adapters, httpapi); serves web/, runs migrations
-scraper/   Python scraper: store parsers, sitemap indexer, scheduler (writes to Postgres)
+backend/   Go 1.25, one binary `shopping`: JSON API + web/ (serve), scraper and scheduler (daemon,
+           index, prices, scrape), migrations (migrate). Four layers, see backend/CLAUDE.md
 web/       Static HTML + vanilla JS, no build step (talks to /api)
 db/        SQL migrations (applied in name order by the API) and demo seed data
 ```
 
-Nested instructions: [backend/CLAUDE.md](backend/CLAUDE.md), [scraper/CLAUDE.md](scraper/CLAUDE.md).
+Nested instructions: [backend/CLAUDE.md](backend/CLAUDE.md).
 
 ## Commands
 
@@ -28,6 +28,8 @@ Run everything from the repository root. The same targets run in CI.
 | Format, vet, lint and layer rules (golangci-lint v2) | `make lint` |
 | Coverage gates (Go domain 100%, total 90%, ratchet) | `make cover` |
 | Run the API and UI on :8080 | `make run` |
+| Build `bin/shopping` | `make build` |
+| Parse one live product page | `bin/shopping scrape URL` |
 
 Tests that touch Postgres are skipped when `DATABASE_URL` is unset. Before you say a change is done,
 run them with a database: a skipped integration test proves nothing. The database needs the
@@ -43,7 +45,8 @@ Layers, the dependency rule, TDD and money/time rules come from the shared harne
 - Handlers and CLI commands only parse input, call one use case and map the result.
 - Only the Postgres adapter writes SQL. The item-matching rules live in SQL functions
   (`db/migrations/002`–`004`) and are covered by integration tests, not mocks.
-- Pack sizes and unit prices are normalised to `kg`, `l` or `un`. Prices are euros.
+- Pack sizes and unit prices are normalised to `kg`, `l` or `un`. Prices are euros, parsed into
+  the exact `domain.Decimal` (four places); never parse a scraped price into a float.
 - The scheduler reasons in Europe/Lisbon local time; stored timestamps are UTC.
 - Coverage never drops below `.coverage-baseline.json` (`/harness:coverage-ratchet`).
 
@@ -58,7 +61,8 @@ Layers, the dependency rule, TDD and money/time rules come from the shared harne
 - Only sitemaps and product pages; store search pages are disallowed by robots.txt.
 - One request at a time per store with a delay; stop after repeated bot checks. Never add proxies,
   user-agent rotation or anything that hides who we are.
-- Parser changes start with a saved page in the fixtures folder and a failing test.
+- Parser changes start with a saved page in `backend/internal/adapters/stores/testdata/` and a
+  failing test (project skills: `add-store`, `fix-broken-parser`).
 - Live checks against real sites run on a schedule (`.github/workflows/live-smoke.yml`), never in
   the pull-request gate.
 

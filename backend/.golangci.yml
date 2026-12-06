@@ -32,6 +32,8 @@ linters:
           deny:
             - pkg: github.com/HenriqueVaz/shopping-helper/backend/internal/httpapi
               desc: adapters must not depend on delivery
+            - pkg: github.com/HenriqueVaz/shopping-helper/backend/internal/cli
+              desc: adapters must not depend on delivery
         delivery:
           files: ["**/internal/httpapi/**", "!$test"]
           deny:

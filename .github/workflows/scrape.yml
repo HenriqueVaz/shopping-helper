@@ -22,13 +22,14 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.13" }
-      - run: pip install ./scraper
+      - uses: actions/setup-go@v5
+        with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
+      - name: Build
+        working-directory: backend
+        run: go build -o /usr/local/bin/shopping ./cmd/shopping
       - name: Apply migrations
-        run: |
-          sudo apt-get install -y -q postgresql-client >/dev/null
-          for f in db/migrations/*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
+        env: { MIGRATIONS_DIR: db/migrations }
+        run: shopping migrate
       - name: Run scraper
         env:
           INPUT_COMMAND: ${{ github.event.inputs.command }}
@@ -41,7 +42,7 @@ jobs:
           fi
           case "$CMD" in index|prices) ;; *) echo "bad command: $CMD"; exit 2;; esac
           if [ -n "$INPUT_STORE" ]; then
-            python -m shopping_scraper "$CMD" --store "$INPUT_STORE"
+            shopping "$CMD" --store "$INPUT_STORE"
           else
-            python -m shopping_scraper "$CMD"
+            shopping "$CMD"
           fi
