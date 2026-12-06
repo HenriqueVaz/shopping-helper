@@ -44,6 +44,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/items/{id}/exclusions", s.excludeProduct)
 	mux.HandleFunc("DELETE /api/items/{id}/exclusions", s.clearExclusions)
 	mux.HandleFunc("POST /api/items/bulk", s.bulkCreate)
+	mux.HandleFunc("POST /api/items/{id}/manual-prices", s.manualPrice)
 	mux.HandleFunc("GET /api/basket", s.basket)
 	mux.HandleFunc("GET /api/promotions", s.promotions)
 	if s.WebDir != "" {
@@ -252,6 +253,60 @@ func (s *Server) unlinkProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) manualPrice(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in store.ManualPriceInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	stores, err := s.DB.Stores(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	known := false
+	for _, st := range stores {
+		known = known || st.ID == in.StoreID
+	}
+	switch {
+	case !known:
+		writeError(w, http.StatusBadRequest, "unknown store_id")
+		return
+	case in.Price <= 0 || in.Price >= 10000:
+		writeError(w, http.StatusBadRequest, "price must be between 0 and 10000")
+		return
+	case in.Unit != nil && *in.Unit != "kg" && *in.Unit != "l" && *in.Unit != "un":
+		writeError(w, http.StatusBadRequest, "unit must be kg, l or un")
+		return
+	case (in.PerUnit || in.Quantity != nil) && in.Unit == nil:
+		writeError(w, http.StatusBadRequest, "unit is required with quantity or per_unit")
+		return
+	case in.Quantity != nil && (*in.Quantity <= 0 || *in.Quantity > 1000):
+		writeError(w, http.StatusBadRequest, "quantity must be between 0 and 1000")
+		return
+	case len(in.Name) > 200:
+		writeError(w, http.StatusBadRequest, "name is too long")
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		it, err := s.DB.Item(r.Context(), userID(r), id)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		in.Name = it.Name
+	}
+	if err := s.DB.SetManualPrice(r.Context(), userID(r), id, in); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.writeItem(w, r, id, http.StatusOK)
 }
 
 func (s *Server) excludeProduct(w http.ResponseWriter, r *http.Request) {

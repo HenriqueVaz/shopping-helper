@@ -33,7 +33,7 @@ def upsert_catalogue(conn: psycopg.Connection, entries: Iterable[CatalogueEntry]
 def deactivate_missing(conn: psycopg.Connection, store: str, seen_skus: set[str]) -> int:
     with conn.cursor() as cur:
         cur.execute(
-            "UPDATE products SET active = false WHERE store_id = %s AND active AND NOT (store_sku = ANY(%s))",
+            "UPDATE products SET active = false WHERE store_id = %s AND active AND NOT manual AND NOT (store_sku = ANY(%s))",
             (store, list(seen_skus)),
         )
         return cur.rowcount
@@ -88,7 +88,7 @@ def tracked_products(conn: psycopg.Connection, store: str) -> list[tuple[int, st
                 SELECT p.* FROM products p JOIN item_products ip ON ip.product_id = p.id
             )
             SELECT DISTINCT p.id, p.url FROM products p
-            WHERE p.store_id = %s AND p.active AND (
+            WHERE p.store_id = %s AND p.active AND NOT p.manual AND (
                 p.id IN (SELECT id FROM linked)
                 OR (p.ean IS NOT NULL AND p.ean IN (SELECT ean FROM linked WHERE ean IS NOT NULL))
             )
@@ -102,7 +102,7 @@ def tracked_products(conn: psycopg.Connection, store: str) -> list[tuple[int, st
 def unscraped_products(conn: psycopg.Connection, store: str, limit: int) -> list[tuple[int, str]]:
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT id, url FROM products WHERE store_id = %s AND active AND last_scraped IS NULL ORDER BY id LIMIT %s",
+            "SELECT id, url FROM products WHERE store_id = %s AND active AND NOT manual AND last_scraped IS NULL ORDER BY id LIMIT %s",
             (store, limit),
         )
         return cur.fetchall()
@@ -110,7 +110,7 @@ def unscraped_products(conn: psycopg.Connection, store: str, limit: int) -> list
 
 def all_active(conn: psycopg.Connection, store: str) -> list[tuple[int, str]]:
     with conn.cursor() as cur:
-        cur.execute("SELECT id, url FROM products WHERE store_id = %s AND active ORDER BY id", (store,))
+        cur.execute("SELECT id, url FROM products WHERE store_id = %s AND active AND NOT manual ORDER BY id", (store,))
         return cur.fetchall()
 
 
@@ -143,7 +143,7 @@ def tracked_unscraped(conn: psycopg.Connection, store: str) -> list[tuple[int, s
         cur.execute(
             """
             SELECT DISTINCT p.id, p.url FROM products p
-            WHERE p.store_id = %s AND p.active AND p.last_scraped IS NULL
+            WHERE p.store_id = %s AND p.active AND NOT p.manual AND p.last_scraped IS NULL
               AND (p.id IN (SELECT product_id FROM item_matches) OR p.id IN (SELECT product_id FROM item_products))
             ORDER BY p.id
             """,

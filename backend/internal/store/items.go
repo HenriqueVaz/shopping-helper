@@ -184,6 +184,7 @@ func (db *DB) UnlinkProduct(ctx context.Context, userID, itemID, productID int64
 	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_products WHERE item_id = $1 AND product_id = $2`, itemID, productID); err != nil {
 		return err
 	}
+	db.retireManual(ctx, itemID, productID)
 	return db.RefreshMatches(ctx, itemID)
 }
 
@@ -191,6 +192,9 @@ func (db *DB) UnlinkProduct(ctx context.Context, userID, itemID, productID int64
 func (db *DB) ExcludeProduct(ctx context.Context, userID, itemID, productID int64) error {
 	if err := db.ownsItem(ctx, userID, itemID); err != nil {
 		return err
+	}
+	if db.retireManual(ctx, itemID, productID) {
+		return db.RefreshMatches(ctx, itemID)
 	}
 	if _, err := db.Pool.Exec(ctx, `DELETE FROM item_products WHERE item_id = $1 AND product_id = $2`, itemID, productID); err != nil {
 		return err
@@ -289,4 +293,74 @@ func (db *DB) Promotions(ctx context.Context, f PromoFilter) ([]Product, error) 
 		return nil, err
 	}
 	return collectProducts(rows, true)
+}
+
+// ---------- manual prices ----------
+
+// ManualPriceInput is a price the user saw in a store: a pack price with its size, or a price per
+// kg / l / un when PerUnit is set (loose produce).
+type ManualPriceInput struct {
+	StoreID  string   `json:"store_id"`
+	Name     string   `json:"name"`
+	Price    float64  `json:"price"`
+	Quantity *float64 `json:"quantity"`
+	Unit     *string  `json:"unit"`
+	PerUnit  bool     `json:"per_unit"`
+}
+
+// SetManualPrice records a hand-typed price for an item at a store. Each item has one manual product
+// per store; a new price replaces what the comparison uses (older ones stay as history).
+func (db *DB) SetManualPrice(ctx context.Context, userID, itemID int64, in ManualPriceInput) error {
+	if err := db.ownsItem(ctx, userID, itemID); err != nil {
+		return err
+	}
+	qty := in.Quantity
+	if in.PerUnit {
+		one := 1.0
+		qty = &one
+	}
+	var unitPrice *float64
+	if qty != nil && *qty > 0 && in.Unit != nil {
+		up := in.Price / *qty
+		unitPrice = &up
+	}
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var pid int64
+	err = tx.QueryRow(ctx, `
+		INSERT INTO products (store_id, store_sku, url, name, quantity, unit, manual, last_scraped)
+		VALUES ($1, 'manual-item-' || $2::bigint, '', $3, $4, $5, true, now())
+		ON CONFLICT (store_id, store_sku) DO UPDATE SET
+			name = EXCLUDED.name, quantity = EXCLUDED.quantity, unit = EXCLUDED.unit,
+			active = true, last_seen = now(), last_scraped = now()
+		RETURNING id`, in.StoreID, itemID, in.Name, qty, in.Unit).Scan(&pid)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO prices (product_id, price, unit_price, unit, available) VALUES ($1, $2, $3, $4, true)`,
+		pid, in.Price, unitPrice, in.Unit); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO item_products (item_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, itemID, pid); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT refresh_item_matches($1)`, itemID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// retireManual removes a manual product from its item for good (it exists only for that item).
+// Reports whether the product was a manual one.
+func (db *DB) retireManual(ctx context.Context, itemID, productID int64) bool {
+	tag, err := db.Pool.Exec(ctx, `UPDATE products SET active = false WHERE id = $1 AND manual
+		AND store_sku = 'manual-item-' || $2::bigint`, productID, itemID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false
+	}
+	_, _ = db.Pool.Exec(ctx, `DELETE FROM item_products WHERE item_id = $1 AND product_id = $2`, itemID, productID)
+	return true
 }

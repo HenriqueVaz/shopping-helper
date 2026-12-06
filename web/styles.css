@@ -84,3 +84,5 @@ details.alts div { font-size: .85rem; padding: .15rem 0; }
 .basket .tile .muted { display: block; }
 .item td a, .alts a { color: inherit; text-decoration: none; }
 .item td a:hover, .alts a:hover { text-decoration: underline; }
+.badge.manual { background: #eef2ff; color: #3730a3; }
+.item-head button + button { margin-left: .4rem; }

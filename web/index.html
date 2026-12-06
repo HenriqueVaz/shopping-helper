@@ -78,6 +78,31 @@
     <div id="dlg-products" class="list"></div>
   </dialog>
 
+  <dialog id="manual-dialog">
+    <form method="dialog" class="dialog-head">
+      <h2 id="man-title">Preço visto na loja</h2>
+      <button aria-label="Fechar">✕</button>
+    </form>
+    <form id="man-form" class="dlg-edit">
+      <label>Loja <select id="man-store" required></select></label>
+      <label class="wide">Produto <input id="man-name" maxlength="200" placeholder=""></label>
+      <label>Preço (€) <input id="man-price" type="number" step="0.01" min="0.01" required></label>
+      <label>É o preço de
+        <select id="man-mode">
+          <option value="pack">uma embalagem</option>
+          <option value="kg">1 kg (avulso)</option>
+          <option value="l">1 L</option>
+          <option value="un">1 unidade</option>
+        </select>
+      </label>
+      <label id="man-size-wrap">Tamanho <input id="man-size" type="number" step="any" min="0" placeholder="ex.: 500">
+        <select id="man-size-unit"><option value="g">g</option><option value="kg">kg</option><option value="ml">ml</option><option value="l">L</option><option value="un">un</option></select>
+      </label>
+      <p class="muted wide">Para lojas que não conseguimos ler (ex.: Continente). Fica comparado com os outros preços até o substituir; o ✕ remove-o.</p>
+      <div class="dlg-actions"><button class="primary">Guardar preço</button></div>
+    </form>
+  </dialog>
+
   <template id="product-card">
     <article class="card">
       <img alt="" loading="lazy">

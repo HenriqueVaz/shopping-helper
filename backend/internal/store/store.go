@@ -114,10 +114,11 @@ type Product struct {
 	Rank      int      `json:"rank,omitempty"`  // position among an item's matches in its store
 	Pinned    bool     `json:"pinned,omitempty"`
 	MatchedBy string   `json:"matched_by,omitempty"`
+	Manual    bool     `json:"manual,omitempty"` // price typed in by the user, not scraped
 }
 
 const productCols = `p.id, p.store_id, p.store_sku, p.url, p.name, p.brand, p.ean, p.category, p.image_url,
-	p.quantity::float8, p.unit,
+	p.quantity::float8, p.unit, p.manual,
 	lp.scraped_at, lp.price::float8, lp.regular_price::float8, lp.unit_price::float8, lp.unit,
 	lp.on_promo, lp.promo_label, lp.promo_ends::timestamptz, lp.available`
 
@@ -131,7 +132,7 @@ func scanProduct(row pgx.Row, extra ...any) (Product, error) {
 		ends                      *time.Time
 	)
 	dest := []any{&p.ID, &p.StoreID, &p.SKU, &p.URL, &p.Name, &p.Brand, &p.EAN, &p.Category, &p.ImageURL,
-		&p.Quantity, &p.Unit, &at, &price, &regular, &unitPrice, &unit, &onPromo, &label, &ends, &available}
+		&p.Quantity, &p.Unit, &p.Manual, &at, &price, &regular, &unitPrice, &unit, &onPromo, &label, &ends, &available}
 	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return p, err

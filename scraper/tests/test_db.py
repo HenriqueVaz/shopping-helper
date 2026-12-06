@@ -150,3 +150,24 @@ def test_prices_deactivate_delisted_and_stop_on_bot_check(conn):
         errors, last_error = cur.fetchone()
     assert errors == MAX_BLOCKED and "stopped after" in last_error
     assert sum(u in cont for u in fetcher.urls) == MAX_BLOCKED  # gave up instead of trying all 10
+
+
+def test_manual_prices_are_never_scraped_or_deactivated(conn):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO items (user_id, name) VALUES (1, 'Tomate') RETURNING id")
+        (item,) = cur.fetchone()
+        cur.execute(
+            "INSERT INTO products (store_id, store_sku, url, name, manual) VALUES ('continente', %s, '', 'Tomate', true) RETURNING id",
+            (f"manual-item-{item}",),
+        )
+        (pid,) = cur.fetchone()
+        cur.execute("INSERT INTO item_products (item_id, product_id) VALUES (%s, %s)", (item, pid))
+    conn.commit()
+    db.refresh_item_matches(conn)
+    assert db.tracked_products(conn, "continente") == []
+    assert db.tracked_unscraped(conn, "continente") == []
+    assert db.all_active(conn, "continente") == []
+    db.deactivate_missing(conn, "continente", {"123"})
+    with conn.cursor() as cur:
+        cur.execute("SELECT active FROM products WHERE id = %s", (pid,))
+        assert cur.fetchone() == (True,)
