@@ -174,6 +174,26 @@ func TestAuchanSoldByKgIsPricedPerKg(t *testing.T) {
 	}
 }
 
+func TestAuchanUnitPriceEqualToPackPriceIsRecomputed(t *testing.T) {
+	// Auchan sometimes shows a small pack's shelf price as its price per kg / l, or as a price per
+	// unit; either way the price per litre comes from the pack size in the name.
+	page := strings.ReplaceAll(fixture(t, "auchan_regular.html"), "Leite Corporal Body Milk Nutritivo NIVEA 250 ml", "Queijo Mozzarella sem lactose 100 ml")
+	cases := []struct{ shown, unit, unitPrice string }{
+		{"14.24 €/Lt", "l", "14.24"}, // a plausible per-litre figure is kept as shown
+		{"3.56 €/Lt", "l", "35.6"},   // 3.56 for 100 ml
+		{"3.56 €/un", "l", "35.6"},   // per unit, not per litre
+	}
+	for _, c := range cases {
+		s, err := source("auchan").ParseProduct(strings.ReplaceAll(page, "14.24 €/Lt", c.shown), "https://example/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *s.Unit != c.unit || s.UnitPrice.String() != c.unitPrice {
+			t.Errorf("%s: got %s per %s", c.shown, s.UnitPrice, *s.Unit)
+		}
+	}
+}
+
 func TestFallbacksFromAnalyticsData(t *testing.T) {
 	// no JSON-LD: everything comes from the analytics attributes and the page
 	cont := `<h1> Leite </h1><div data-pid="77" data-product-detail-impression='{"items":[{"item_name":"","price":1.5,"item_brand":"Mimosa"}]}'></div>`

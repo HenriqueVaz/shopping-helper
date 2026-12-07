@@ -43,10 +43,15 @@ func (s ProductSnapshot) DiscountLabel() string {
 	return ""
 }
 
-// Finish fills the pack size and unit price from the first of sizeTexts that names a size, and
+// Finish fills the pack size and unit price from the first of sizeTexts that names a size (dropping a
+// shown unit price whose unit differs from that size's), and
 // applies the price rules every store shares: no price means unavailable, and a regular price only
 // counts when it is above the price (which makes it a promotion).
 func (s ProductSnapshot) Finish(sizeTexts ...string) ProductSnapshot {
+	var shownUnit string
+	if s.UnitPrice != nil && s.Unit != nil {
+		shownUnit = *s.Unit
+	}
 	if s.Quantity == nil {
 		for _, t := range sizeTexts {
 			if q, ok := ParseQuantity(t); ok {
@@ -54,6 +59,11 @@ func (s ProductSnapshot) Finish(sizeTexts ...string) ProductSnapshot {
 				break
 			}
 		}
+	}
+	if shownUnit != "" && (s.Unit == nil || *s.Unit != shownUnit) {
+		// the page's figure is per another unit (e.g. "1.69 €/un" for a 100 g pack): it can't be a
+		// price per kg / l, so work it out from the pack size instead
+		s.UnitPrice = nil
 	}
 	if s.UnitPrice == nil && s.Quantity != nil && s.Price != nil && !s.Quantity.IsZero() {
 		up := s.Price.Div(*s.Quantity)

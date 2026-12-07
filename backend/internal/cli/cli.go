@@ -7,7 +7,7 @@
 //	shopping prices  [--store S] [--backfill N]
 //	shopping scrape  URL [--save]           parse one product page (debugging, adding a product)
 //	shopping daemon  [--hour 6] [--poll 10m]  daily prices, weekly catalogue, new favourites within minutes
-//	shopping sitemaps --store S             live check that a store's sitemaps are readable
+//	shopping sitemaps --store S [--sample N] live check that a store's sitemaps are readable (or print N product URLs)
 //
 // Global flags go before the command: -v (debug logs), --delay (between requests, default 1.5s).
 // Environment: DATABASE_URL (required except for scrape and sitemaps), PORT, MIGRATIONS_DIR,
@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/HenriqueVaz/shopping-helper/backend/internal/adapters/postgres"
@@ -262,6 +263,7 @@ func (r *runner) scrape(ctx context.Context, args []string) (int, error) {
 func (r *runner) sitemaps(ctx context.Context, args []string) (int, error) {
 	fs := r.flags("sitemaps")
 	store := fs.String("store", "", "store to check")
+	sample := fs.Int("sample", 0, "print this many product URLs from the sitemaps instead of the counts")
 	if err := r.parse(fs, args); err != nil {
 		return 0, err
 	}
@@ -272,6 +274,14 @@ func (r *runner) sitemaps(ctx context.Context, args []string) (int, error) {
 	sources, err := s.SourcesFor(*store)
 	if err != nil {
 		return 0, err
+	}
+	if *sample > 0 {
+		urls, err := s.SampleProductURLs(ctx, sources[0], *sample)
+		if err != nil {
+			return 0, err
+		}
+		fmt.Fprintln(r.env.Stdout, strings.Join(urls, "\n"))
+		return ExitOK, nil
 	}
 	all, products, err := s.CountProductSitemaps(ctx, sources[0])
 	if err != nil {
