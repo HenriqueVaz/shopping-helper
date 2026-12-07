@@ -82,6 +82,14 @@ func (Auchan) ParseProduct(page, url string) (domain.ProductSnapshot, error) {
 		Available:    available(offer),
 	}
 	setUnitPrice(&snap, text(doc.Selection, ".auc-measures--price-per-unit"))
+	if size, ok := domain.ParseQuantity(snap.Name); ok && snap.UnitPrice != nil && snap.Price != nil &&
+		snap.Unit != nil && size.Unit == *snap.Unit && snap.UnitPrice.Cmp(*snap.Price) == 0 &&
+		!size.Amount.IsZero() && size.Amount.Cmp(domain.Dec(1, 1)) != 0 {
+		// some pages show the pack's shelf price as its €/kg ("MOZZARELLA ... 100G": 1.69 "€/kg");
+		// recompute it from the pack size in the name
+		up := snap.Price.Div(size.Amount)
+		snap.UnitPrice = &up
+	}
 	if soldByKg.MatchString(snap.Name) && snap.Price != nil {
 		// priced per kg; the page's per-unit figure, when present, is per "un" and would hide the
 		// product from €/kg comparisons

@@ -14,6 +14,16 @@ func TestFinishFillsSizeAndUnitPrice(t *testing.T) {
 	if s.Quantity.String() != "2" || *s.Unit != "l" || s.UnitPrice.String() != "1.4" {
 		t.Fatalf("got %+v", s)
 	}
+	// a unit price per another unit than the pack size ("1.69 €/un" for 100 g) is worked out again
+	s = ProductSnapshot{Price: dp("1.69"), UnitPrice: dp("1.69"), Unit: ptr("un"), Available: true}.Finish("100 g")
+	if *s.Unit != "kg" || s.UnitPrice.String() != "16.9" {
+		t.Fatalf("got %s per %s", s.UnitPrice, *s.Unit)
+	}
+	// and kept when the units agree
+	s = ProductSnapshot{Price: dp("1.69"), UnitPrice: dp("16.9"), Unit: ptr("kg"), Available: true}.Finish("100 g")
+	if *s.Unit != "kg" || s.UnitPrice.String() != "16.9" {
+		t.Fatalf("got %s per %s", s.UnitPrice, *s.Unit)
+	}
 	// zero size: no unit price
 	s = ProductSnapshot{Price: dp("3"), Quantity: dp("0"), Unit: ptr("l"), Available: true}.Finish()
 	if s.UnitPrice != nil {
