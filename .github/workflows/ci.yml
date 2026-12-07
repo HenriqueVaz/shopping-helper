@@ -21,14 +21,8 @@ jobs:
         with: { python-version: "3.13" }
       - uses: actions/setup-go@v5
         with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
-      - name: Python tests
-        working-directory: scraper
-        run: |
-          pip install -e ".[dev]"
-          pytest -q
-      - name: Go vet and tests
-        working-directory: backend
-        run: |
-          test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-          go vet ./...
-          go test ./...
+      - run: make setup
+      - name: Lint
+        run: make lint
+      - name: Tests with coverage (Go report, Python gate)
+        run: make cover
