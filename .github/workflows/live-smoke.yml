@@ -34,7 +34,14 @@ jobs:
       - name: Product page parses
         env: { URL: "${{ matrix.url }}", STORE: "${{ matrix.store }}" }
         run: |
-          if [ -z "$URL" ]; then URL=$(shopping --delay 0 sitemaps --store "$STORE" --sample); echo "sampled $URL"; fi
-          shopping --delay 0 scrape "$URL" | tee out.json
-          jq -e '.name != "" and .sku != ""' out.json >/dev/null
-          jq -r '"price \(.price) unit \(.unit_price) \(.unit)"' out.json
+          # a store without a fixed URL is tested on products from today's sitemap; ended offers
+          # still listed there return 404, so the first of five that parses is enough
+          urls=${URL:-$(shopping --delay 0 sitemaps --store "$STORE" --sample 5)}
+          for u in $urls; do
+            echo "trying $u"
+            if shopping --delay 0 scrape "$u" > out.json && jq -e '.name != "" and .sku != ""' out.json >/dev/null; then
+              jq -r '"price \(.price) unit \(.unit_price) \(.unit)"' out.json
+              exit 0
+            fi
+          done
+          exit 1

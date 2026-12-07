@@ -138,7 +138,7 @@ func TestSitemapsLiveCheck(t *testing.T) {
 	if r.code != 0 || r.stdout != "lidl sitemaps: 2 product sitemaps: 1\n" {
 		t.Fatalf("%+v", r)
 	}
-	if r := run(ctx, nil, lidlSite(t), "sitemaps", "--store", "lidl", "--sample"); r.code != 0 || r.stdout != lidlURL+"\n" {
+	if r := run(ctx, nil, lidlSite(t), "sitemaps", "--store", "lidl", "--sample", "3"); r.code != 0 || r.stdout != lidlURL+"\n" {
 		t.Fatalf("sample: %+v", r)
 	}
 	site := lidlSite(t)
@@ -149,7 +149,7 @@ func TestSitemapsLiveCheck(t *testing.T) {
 	if r := run(ctx, nil, siteTransport{}, "sitemaps", "--store", "lidl"); r.code != cli.ExitFailed {
 		t.Fatalf("unreachable: %+v", r)
 	}
-	if r := run(ctx, nil, siteTransport{}, "sitemaps", "--store", "lidl", "--sample"); r.code != cli.ExitFailed {
+	if r := run(ctx, nil, siteTransport{}, "sitemaps", "--store", "lidl", "--sample", "3"); r.code != cli.ExitFailed {
 		t.Fatalf("sample unreachable: %+v", r)
 	}
 }

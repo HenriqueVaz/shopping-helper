@@ -283,25 +283,36 @@ func (s *Scraper) CountProductSitemaps(ctx context.Context, src Source) (all, pr
 	return len(index), len(src.ProductSitemaps(index)), nil
 }
 
-// SampleProductURL returns the first product URL listed in the store's product sitemaps, for live
-// checks that need a page the store sells today (Lidl's offers come and go).
-func (s *Scraper) SampleProductURL(ctx context.Context, src Source) (string, error) {
+// SampleProductURLs returns up to n product URLs from the store's first product sitemap that lists
+// any, spread evenly through it, for live checks that need pages the store sells today (Lidl's
+// offers come and go, and its sitemap keeps some that have ended).
+func (s *Scraper) SampleProductURLs(ctx context.Context, src Source, n int) ([]string, error) {
 	index, err := s.Fetch.SitemapURLs(ctx, src.SitemapIndex())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, sm := range src.ProductSitemaps(index) {
 		urls, err := s.Fetch.SitemapURLs(ctx, sm)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
+		products := []string{}
 		for _, u := range urls {
 			if _, ok := src.CatalogueEntry(u); ok {
-				return u, nil
+				products = append(products, u)
 			}
 		}
+		if len(products) == 0 {
+			continue
+		}
+		n = min(n, len(products))
+		out := make([]string, n)
+		for i := range out {
+			out[i] = products[i*len(products)/n]
+		}
+		return out, nil
 	}
-	return "", fmt.Errorf("%s: no product URL in its sitemaps", src.ID())
+	return nil, fmt.Errorf("%s: no product URL in its sitemaps", src.ID())
 }
 
 // Tick runs whatever is due: the weekly catalogue index, the daily price run after hour (local

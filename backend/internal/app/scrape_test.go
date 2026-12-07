@@ -404,29 +404,32 @@ func TestCountProductSitemaps(t *testing.T) {
 	}
 }
 
-func TestSampleProductURL(t *testing.T) {
+func TestSampleProductURLs(t *testing.T) {
 	s, _, f := newScraper()
 	f.sitemaps["https://cont/sitemap.xml"] = []string{"https://cont/category.xml", "https://cont/product-1.xml", "https://cont/product-2.xml"}
-	f.sitemaps["https://cont/product-1.xml"] = []string{"https://cont/about", "https://cont/p/7", "https://cont/p/8"}
-	if url, err := s.SampleProductURL(ctx, s.Sources[0]); err != nil || url != "https://cont/p/7" {
-		t.Fatalf("%q %v", url, err)
+	f.sitemaps["https://cont/product-1.xml"] = []string{"https://cont/about", "https://cont/p/1", "https://cont/p/2", "https://cont/p/3", "https://cont/p/4"}
+	if urls, err := s.SampleProductURLs(ctx, s.Sources[0], 2); err != nil || strings.Join(urls, " ") != "https://cont/p/1 https://cont/p/3" {
+		t.Fatalf("%q %v", urls, err)
+	}
+	if urls, _ := s.SampleProductURLs(ctx, s.Sources[0], 9); len(urls) != 4 {
+		t.Fatalf("more than listed: %q", urls)
 	}
 	// no product URL in the first product sitemap: try the next
 	f.sitemaps["https://cont/product-1.xml"] = []string{"https://cont/about"}
 	f.sitemaps["https://cont/product-2.xml"] = []string{"https://cont/p/9"}
-	if url, err := s.SampleProductURL(ctx, s.Sources[0]); err != nil || url != "https://cont/p/9" {
-		t.Fatalf("%q %v", url, err)
+	if urls, err := s.SampleProductURLs(ctx, s.Sources[0], 3); err != nil || len(urls) != 1 || urls[0] != "https://cont/p/9" {
+		t.Fatalf("%q %v", urls, err)
 	}
 	f.sitemaps["https://cont/product-2.xml"] = nil
-	if _, err := s.SampleProductURL(ctx, s.Sources[0]); err == nil || !strings.Contains(err.Error(), "no product URL") {
+	if _, err := s.SampleProductURLs(ctx, s.Sources[0], 1); err == nil || !strings.Contains(err.Error(), "no product URL") {
 		t.Fatal(err)
 	}
 	f.errs["https://cont/product-1.xml"] = errBoom
-	if _, err := s.SampleProductURL(ctx, s.Sources[0]); !errors.Is(err, errBoom) {
+	if _, err := s.SampleProductURLs(ctx, s.Sources[0], 1); !errors.Is(err, errBoom) {
 		t.Fatal(err)
 	}
 	f.errs["https://lidl/sitemap.xml"] = errBoom
-	if _, err := s.SampleProductURL(ctx, s.Sources[1]); !errors.Is(err, errBoom) {
+	if _, err := s.SampleProductURLs(ctx, s.Sources[1], 1); !errors.Is(err, errBoom) {
 		t.Fatal(err)
 	}
 }
