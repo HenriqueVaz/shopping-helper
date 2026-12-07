@@ -3,7 +3,7 @@ name: Live smoke test
 on:
   workflow_dispatch:
   pull_request:
-    paths: ["scraper/**", ".github/workflows/live-smoke.yml"]
+    paths: ["backend/internal/adapters/stores/**", "backend/internal/adapters/web/**", ".github/workflows/live-smoke.yml"]
   schedule:
     - cron: "0 6 * * 3"   # weekly canary, Wednesdays 06:00 UTC
 
@@ -20,28 +20,28 @@ jobs:
             url: https://www.auchan.pt/pt/beleza-e-higiene/cremes-de-corpo-e-rosto/cremes-e-oleos/leite-corporal-body-milk-nutritivo-nivea-250-ml/2137.html
           - store: pingodoce
             url: https://www.pingodoce.pt/home/produtos/bolachas-cereais-e-guloseimas/chocolates-e-guloseimas/tabletes-de-chocolate/tablete-de-chocolate-de-leite-crunch-5787.html
-          - store: lidl
-            url: https://www.lidl.pt/p/gallo-azeite-subtil/p11511675
+          - store: lidl   # offers come and go: test whichever product the sitemap lists today
+            url: ""
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.13" }
-      - run: pip install ./scraper
+      - uses: actions/setup-go@v5
+        with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
+      - name: Build
+        working-directory: backend
+        run: go build -o /usr/local/bin/shopping ./cmd/shopping
       - name: Sitemap reachable
-        env: { STORE: "${{ matrix.store }}" }
-        run: |
-          python - <<'PY'
-          import os
-          from shopping_scraper.http import Fetcher
-          from shopping_scraper.sitemap import locs
-          from shopping_scraper.stores import STORES
-          s = STORES[os.environ["STORE"]]
-          idx = locs(Fetcher(delay=0).get_text(s.sitemap_index))
-          print(s.id, "sitemaps:", len(idx), "product sitemaps:", len(s.product_sitemaps(idx)))
-          assert s.product_sitemaps(idx), "no product sitemaps found"
-          PY
+        run: shopping --delay 0 sitemaps --store "${{ matrix.store }}"
       - name: Product page parses
-        env: { URL: "${{ matrix.url }}" }
+        env: { URL: "${{ matrix.url }}", STORE: "${{ matrix.store }}" }
         run: |
-          python -m shopping_scraper scrape "$URL" | tee out.json
-          python -c "import json; d=json.load(open('out.json')); assert d['name'] and d['sku'], d; print('price', d['price'], 'unit', d['unit_price'], d['unit'])"
+          # a store without a fixed URL is tested on products from today's sitemap; ended offers
+          # still listed there return 404, so the first of five that parses is enough
+          urls=${URL:-$(shopping --delay 0 sitemaps --store "$STORE" --sample 5)}
+          for u in $urls; do
+            echo "trying $u"
+            if shopping --delay 0 scrape "$u" > out.json && jq -e '.name != "" and .sku != ""' out.json >/dev/null; then
+              jq -r '"price \(.price) unit \(.unit_price) \(.unit)"' out.json
+              exit 0
+            fi
+          done
+          exit 1

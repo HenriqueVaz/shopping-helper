@@ -44,6 +44,18 @@ func URL(t testing.TB) string {
 // DB returns a new, migrated, empty database that is dropped when the test ends.
 func DB(t testing.TB) *postgres.DB {
 	t.Helper()
+	db, err := postgres.Open(context.Background(), NewURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+// NewURL creates a new, migrated, empty database and returns its URL. It is dropped when the
+// test ends.
+func NewURL(t testing.TB) string {
+	t.Helper()
 	base := URL(t)
 	ctx := context.Background()
 	once.Do(func() { template, setupErr = makeTemplate(ctx, base) })
@@ -54,15 +66,8 @@ func DB(t testing.TB) *postgres.DB {
 	if err := admin(ctx, base, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", name, template)); err != nil {
 		t.Fatal(err)
 	}
-	db, err := postgres.Open(ctx, withDB(base, name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		db.Close()
-		_ = admin(ctx, base, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
-	})
-	return db
+	t.Cleanup(func() { _ = admin(ctx, base, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") })
+	return withDB(base, name)
 }
 
 // Main runs the package's tests, then drops the template database. Call it from TestMain.

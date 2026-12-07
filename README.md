@@ -14,8 +14,8 @@ Not included: Intermarché (its robots.txt disallows all crawlers), Mercadona an
 ## How it works
 
 ```
- store sitemaps ──► scraper (Python) ──► Postgres ◄── API (Go) ◄── web UI (HTML/JS)
- product pages  ──►   daily cron                          /api/*        /
+ store sitemaps ──► shopping daemon ──► Postgres ◄── shopping serve ◄── web UI (HTML/JS)
+ product pages  ──►  (scheduler)                            /api/*           /
 ```
 
 1. **Catalogue index** (weekly): reads each store's public product sitemaps into `products`. Search pages are disallowed by the stores' robots.txt, so we never use them.
@@ -26,11 +26,13 @@ Not included: Intermarché (its robots.txt disallows all crawlers), Mercadona an
 ## Layout
 
 ```
-scraper/   Python: store parsers, sitemap indexer, CLI (python -m shopping_scraper)
-backend/   Go: JSON API + serves web/
+backend/   Go: one binary, `shopping`, for the JSON API (serve) and the scraper (daemon, index, prices, scrape)
 web/       Static UI (no build step)
 db/        SQL migrations and demo seed data
 ```
+
+The Go code follows four layers (domain, application, adapters, delivery); see
+[backend/CLAUDE.md](backend/CLAUDE.md) for the package map.
 
 ## Run it (everything local)
 
@@ -54,6 +56,7 @@ Useful commands:
 ```sh
 docker compose logs -f scheduler                         # what the scraper is doing
 docker compose run --rm scraper prices --store lidl      # run a scrape by hand
+docker compose run --rm scraper scrape https://www.lidl.pt/p/gallo-azeite-subtil/p11511675   # parse one page
 docker compose exec db psql -U shopping                  # look at the data
 psql postgres://shopping:shopping@localhost:5432/shopping -f db/seed_demo.sql   # demo data (wipes everything)
 ```
@@ -62,19 +65,21 @@ Without Docker: Postgres 16 with `pg_trgm` and `unaccent`, then
 
 ```sh
 export DATABASE_URL=postgres://localhost/shopping
-cd backend && go run ./cmd/api            # applies migrations, serves http://localhost:8080
-cd scraper && pip install -e ".[dev]" && python -m shopping_scraper daemon
-python -m shopping_scraper scrape https://www.continente.pt/produto/...html   # parse one page
+make build                                # bin/shopping
+bin/shopping serve                        # applies migrations, serves http://localhost:8080
+bin/shopping daemon                       # scheduler: weekly catalogue, daily prices
+bin/shopping scrape https://www.continente.pt/produto/...html   # parse one page (add --save to store it)
 ```
 
 ## Tests
 
 ```sh
-cd scraper && pytest                     # parsers run on saved pages in tests/fixtures
-cd backend && go test ./...              # set DATABASE_URL to also run the API integration test
+make test     # parsers run on saved pages; set DATABASE_URL to also run the Postgres integration tests
+make lint     # golangci-lint, including the layer rules
+make cover    # coverage gates: domain 100%, total 90%, never below .coverage-baseline.json
 ```
 
-When a store changes its layout, save a fresh page into `scraper/tests/fixtures/`, fix the parser, and keep the test.
+When a store changes its layout, save a fresh page into `backend/internal/adapters/stores/testdata/`, fix the parser, and keep the test.
 
 ## Scheduling and hosting
 
