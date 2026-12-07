@@ -283,6 +283,27 @@ func (s *Scraper) CountProductSitemaps(ctx context.Context, src Source) (all, pr
 	return len(index), len(src.ProductSitemaps(index)), nil
 }
 
+// SampleProductURL returns the first product URL listed in the store's product sitemaps, for live
+// checks that need a page the store sells today (Lidl's offers come and go).
+func (s *Scraper) SampleProductURL(ctx context.Context, src Source) (string, error) {
+	index, err := s.Fetch.SitemapURLs(ctx, src.SitemapIndex())
+	if err != nil {
+		return "", err
+	}
+	for _, sm := range src.ProductSitemaps(index) {
+		urls, err := s.Fetch.SitemapURLs(ctx, sm)
+		if err != nil {
+			return "", err
+		}
+		for _, u := range urls {
+			if _, ok := src.CatalogueEntry(u); ok {
+				return u, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%s: no product URL in its sitemaps", src.ID())
+}
+
 // Tick runs whatever is due: the weekly catalogue index, the daily price run after hour (local
 // time in loc), or else a price run for favourites added since the last one. It returns the jobs
 // that were due.

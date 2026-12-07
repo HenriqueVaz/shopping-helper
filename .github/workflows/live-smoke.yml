@@ -20,8 +20,8 @@ jobs:
             url: https://www.auchan.pt/pt/beleza-e-higiene/cremes-de-corpo-e-rosto/cremes-e-oleos/leite-corporal-body-milk-nutritivo-nivea-250-ml/2137.html
           - store: pingodoce
             url: https://www.pingodoce.pt/home/produtos/bolachas-cereais-e-guloseimas/chocolates-e-guloseimas/tabletes-de-chocolate/tablete-de-chocolate-de-leite-crunch-5787.html
-          - store: lidl
-            url: https://www.lidl.pt/p/gallo-azeite-subtil/p11511675
+          - store: lidl   # offers come and go: test whichever product the sitemap lists today
+            url: ""
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -32,8 +32,9 @@ jobs:
       - name: Sitemap reachable
         run: shopping --delay 0 sitemaps --store "${{ matrix.store }}"
       - name: Product page parses
-        env: { URL: "${{ matrix.url }}" }
+        env: { URL: "${{ matrix.url }}", STORE: "${{ matrix.store }}" }
         run: |
+          if [ -z "$URL" ]; then URL=$(shopping --delay 0 sitemaps --store "$STORE" --sample); echo "sampled $URL"; fi
           shopping --delay 0 scrape "$URL" | tee out.json
           jq -e '.name != "" and .sku != ""' out.json >/dev/null
           jq -r '"price \(.price) unit \(.unit_price) \(.unit)"' out.json
