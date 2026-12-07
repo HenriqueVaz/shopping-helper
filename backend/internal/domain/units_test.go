@@ -66,6 +66,28 @@ func TestDecimalArithmetic(t *testing.T) {
 	}
 }
 
+func TestDecimalRounding(t *testing.T) {
+	cases := []struct{ got, want string }{
+		{dec("1.005").Round(2).String(), "1.01"},   // half up
+		{dec("-1.005").Round(2).String(), "-1.01"}, // half away from zero
+		{dec("2.4999").Round(0).String(), "2"},
+		{dec("0.1234").Round(4).String(), "0.1234"},
+		{dec("1.5").Add(dec("2.25")).String(), "3.75"},
+		{dec("0.87").MulInt(12).String(), "10.44"},
+		// rounded once: 0.8 x 9.6 / 0.8 is exactly 9.6, and 1/3 is 0.333
+		{dec("0.8").MulDiv(dec("9.6"), dec("0.8"), 2).String(), "9.6"},
+		{dec("1").MulDiv(dec("1"), dec("3"), 3).String(), "0.333"},
+		{dec("2").MulDiv(dec("1"), dec("3"), 4).String(), "0.6667"},
+		// 1 / 20.0016 = 0.049996: rounds to 0, not to 0.1 by way of 0.0500
+		{dec("1").MulDiv(dec("1"), dec("20.0016"), 1).String(), "0"},
+	}
+	for i, c := range cases {
+		if c.got != c.want {
+			t.Errorf("case %d: got %s, want %s", i, c.got, c.want)
+		}
+	}
+}
+
 func TestPercentOff(t *testing.T) {
 	cases := []struct {
 		price, regular string

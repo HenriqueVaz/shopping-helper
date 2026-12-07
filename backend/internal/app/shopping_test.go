@@ -29,8 +29,17 @@ func newApp() (*app.Shopping, *apptest.Store) {
 	return a, f
 }
 
-func priced(id int64, store string, price float64) domain.Product {
-	return domain.Product{ID: id, StoreID: store, Latest: &domain.Price{Price: &price, Available: true}}
+func money(s string) domain.Decimal {
+	d, ok := domain.ParseDecimal(s)
+	if !ok {
+		panic(s)
+	}
+	return d
+}
+
+func priced(id int64, store string, price string) domain.Product {
+	p := money(price)
+	return domain.Product{ID: id, StoreID: store, Latest: &domain.Price{Price: &p, Available: true}}
 }
 
 func wantErr(t *testing.T, err error, want string) {
@@ -68,7 +77,7 @@ func TestStores(t *testing.T) {
 
 func TestSearchProducts(t *testing.T) {
 	a, f := newApp()
-	f.Products[1] = priced(1, "lidl", 1)
+	f.Products[1] = priced(1, "lidl", "1")
 	got, err := a.SearchProducts(ctx, app.ProductQuery{Text: "  ", Limit: 5})
 	if err != nil || len(got) != 0 || len(f.Calls) != 0 {
 		t.Fatalf("blank query should not search: %v %v %v", got, err, f.Calls)
@@ -85,7 +94,7 @@ func TestSearchProducts(t *testing.T) {
 
 func TestProductDetail(t *testing.T) {
 	a, f := newApp()
-	f.Products[1] = priced(1, "lidl", 1)
+	f.Products[1] = priced(1, "lidl", "1")
 	f.History[1] = []domain.Price{{}, {}}
 	d, err := a.ProductDetail(ctx, 1, 0)
 	if err != nil || d.Product.ID != 1 || len(d.History) != 2 || f.LastDays != 90 {
@@ -108,9 +117,9 @@ func TestProductDetail(t *testing.T) {
 
 func TestPromotions(t *testing.T) {
 	a, f := newApp()
-	p := priced(1, "lidl", 1)
+	p := priced(1, "lidl", "1")
 	p.Latest.OnPromo = true
-	f.Products[1], f.Products[2] = p, priced(2, "lidl", 2)
+	f.Products[1], f.Products[2] = p, priced(2, "lidl", "2")
 	got, err := a.Promotions(ctx, app.PromoFilter{UserID: user, Limit: 600})
 	if err != nil || len(got) != 1 || f.LastPromo.Limit != 200 {
 		t.Fatalf("got %v, %v, %+v", got, err, f.LastPromo)
@@ -122,14 +131,14 @@ func TestPromotions(t *testing.T) {
 
 func TestShoppingListAndBasket(t *testing.T) {
 	a, f := newApp()
-	f.AddItem(user, domain.Item{Name: "Leite", Quantity: 2, Products: []domain.Product{priced(1, "lidl", 1), priced(2, "auchan", 1.5)}})
+	f.AddItem(user, domain.Item{Name: "Leite", Quantity: 2, Products: []domain.Product{priced(1, "lidl", "1"), priced(2, "auchan", "1.5")}})
 	f.AddItem(2, domain.Item{Name: "someone else's"})
 	cs, err := a.ShoppingList(ctx, user)
 	if err != nil || len(cs) != 1 || cs[0].Cheapest.Product.StoreID != "lidl" {
 		t.Fatalf("got %+v, %v", cs, err)
 	}
 	b, err := a.Basket(ctx, user)
-	if err != nil || b.BestMix != 2 || len(b.Stores) != 2 {
+	if err != nil || b.BestMix.String() != "2" || len(b.Stores) != 2 {
 		t.Fatalf("got %+v, %v", b, err)
 	}
 	f.Fail["Items"] = errBoom
@@ -143,7 +152,7 @@ func TestShoppingListAndBasket(t *testing.T) {
 
 func TestCreateItem(t *testing.T) {
 	a, f := newApp()
-	f.Products[7] = priced(7, "lidl", 3)
+	f.Products[7] = priced(7, "lidl", "3")
 	c, err := a.CreateItem(ctx, user, domain.ItemInput{Name: ptr("Azeite"), ProductIDs: []int64{7}})
 	if err != nil || c.Item.Name != "Azeite" || c.Item.Preference != "usual" || c.Item.Quantity != 1 || c.Cheapest.Product.ID != 7 {
 		t.Fatalf("got %+v, %v", c, err)
@@ -178,7 +187,7 @@ func TestUpdateAndDeleteItem(t *testing.T) {
 
 func TestLinkUnlinkExclude(t *testing.T) {
 	a, f := newApp()
-	f.Products[1], f.Products[2] = priced(1, "lidl", 1), priced(2, "auchan", 2)
+	f.Products[1], f.Products[2] = priced(1, "lidl", "1"), priced(2, "auchan", "2")
 	id := f.AddItem(user, domain.Item{Name: "Leite", Quantity: 1})
 
 	_, err := a.LinkProduct(ctx, user, id, 0)
@@ -222,29 +231,29 @@ func TestSetManualPrice(t *testing.T) {
 	a, f := newApp()
 	id := f.AddItem(user, domain.Item{Name: "Tomate", Quantity: 1})
 
-	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: 1.99, Name: "  "}); err != nil {
+	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: money("1.99"), Name: "  "}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Manual[id][0].Name; got != "Tomate" {
 		t.Fatalf("blank name should default to the item's: %q", got)
 	}
-	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: 1.5, Name: " Tomate rama "}); err != nil {
+	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: money("1.5"), Name: " Tomate rama "}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Manual[id][1].Name; got != "Tomate rama" {
 		t.Fatalf("name = %q", got)
 	}
-	_, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "nope", Price: 1})
+	_, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "nope", Price: money("1")})
 	wantErr(t, err, "unknown store_id")
-	if _, err := a.SetManualPrice(ctx, user, 99, domain.ManualPrice{StoreID: "lidl", Price: 1}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := a.SetManualPrice(ctx, user, 99, domain.ManualPrice{StoreID: "lidl", Price: money("1")}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("unknown item: %v", err)
 	}
 	f.Fail["SetManualPrice"] = errBoom
-	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: 1, Name: "x"}); !errors.Is(err, errBoom) {
+	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: money("1"), Name: "x"}); !errors.Is(err, errBoom) {
 		t.Fatal(err)
 	}
 	f.Fail["Stores"] = errBoom
-	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: 1}); !errors.Is(err, errBoom) {
+	if _, err := a.SetManualPrice(ctx, user, id, domain.ManualPrice{StoreID: "lidl", Price: money("1")}); !errors.Is(err, errBoom) {
 		t.Fatal(err)
 	}
 }

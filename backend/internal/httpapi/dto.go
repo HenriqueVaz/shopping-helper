@@ -1,11 +1,36 @@
 package httpapi
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/HenriqueVaz/shopping-helper/backend/internal/app"
 	"github.com/HenriqueVaz/shopping-helper/backend/internal/domain"
 )
+
+// number is a decimal written as a plain JSON number ("1.99", "2"), so amounts reach the client
+// exactly as stored instead of going through a binary float.
+type number domain.Decimal
+
+func (n number) MarshalJSON() ([]byte, error) { return []byte(domain.Decimal(n).String()), nil }
+
+// UnmarshalJSON accepts a plain JSON number with at most four decimal places' worth of precision kept
+// (more is rounded); exponents and strings are rejected. null leaves the value unchanged.
+func (n *number) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+	d, ok := domain.ParseDecimal(string(b))
+	if !ok {
+		return fmt.Errorf("invalid number %s", b)
+	}
+	*n = number(d)
+	return nil
+}
+
+func toNum(d *domain.Decimal) *number { return (*number)(d) }
+
+func fromNum(n *number) *domain.Decimal { return (*domain.Decimal)(n) }
 
 // The JSON shapes below are the contract with web/app.js. Change them together.
 
@@ -18,9 +43,9 @@ type storeJSON struct {
 
 type priceJSON struct {
 	ScrapedAt    time.Time  `json:"scraped_at"`
-	Price        *float64   `json:"price"`
-	RegularPrice *float64   `json:"regular_price,omitempty"`
-	UnitPrice    *float64   `json:"unit_price,omitempty"`
+	Price        *number    `json:"price"`
+	RegularPrice *number    `json:"regular_price,omitempty"`
+	UnitPrice    *number    `json:"unit_price,omitempty"`
 	Unit         *string    `json:"unit,omitempty"`
 	OnPromo      bool       `json:"on_promo"`
 	PromoLabel   *string    `json:"promo_label,omitempty"`
@@ -38,7 +63,7 @@ type productJSON struct {
 	EAN       *string    `json:"ean,omitempty"`
 	Category  *string    `json:"category,omitempty"`
 	ImageURL  *string    `json:"image_url,omitempty"`
-	Quantity  *float64   `json:"quantity,omitempty"`
+	Quantity  *number    `json:"quantity,omitempty"`
 	Unit      *string    `json:"unit,omitempty"`
 	Latest    *priceJSON `json:"latest,omitempty"`
 	Score     float64    `json:"score,omitempty"`
@@ -62,7 +87,7 @@ type itemJSON struct {
 
 type offerJSON struct {
 	Product    productJSON `json:"product"`
-	Compare    float64     `json:"compare"`
+	Compare    number      `json:"compare"`
 	CompareBy  string      `json:"compare_by"`
 	Comparable bool        `json:"comparable"`
 }
@@ -70,7 +95,7 @@ type offerJSON struct {
 type storeBestJSON struct {
 	StoreID      string      `json:"store_id"`
 	Offer        offerJSON   `json:"offer"`
-	Total        float64     `json:"total"`
+	Total        number      `json:"total"`
 	Alternatives []offerJSON `json:"alternatives"`
 	Matches      int         `json:"matches"`
 }
@@ -81,23 +106,23 @@ type comparisonJSON struct {
 	ByStore    []storeBestJSON `json:"by_store"`
 	CompareBy  string          `json:"compare_by"`
 	Unit       string          `json:"unit,omitempty"`
-	Savings    *float64        `json:"savings,omitempty"`
-	SavingsPct *float64        `json:"savings_pct,omitempty"`
+	Savings    *number         `json:"savings,omitempty"`
+	SavingsPct *number         `json:"savings_pct,omitempty"`
 	Unpriced   int             `json:"unpriced"`
-	RefAmount  *float64        `json:"ref_amount,omitempty"`
+	RefAmount  *number         `json:"ref_amount,omitempty"`
 }
 
 type basketStoreJSON struct {
-	StoreID  string  `json:"store_id"`
-	Total    float64 `json:"total"`
-	Covered  int     `json:"covered"`
-	Missing  int     `json:"missing"`
-	Cheapest int     `json:"cheapest"`
+	StoreID  string `json:"store_id"`
+	Total    number `json:"total"`
+	Covered  int    `json:"covered"`
+	Missing  int    `json:"missing"`
+	Cheapest int    `json:"cheapest"`
 }
 
 type basketJSON struct {
 	Stores  []basketStoreJSON `json:"stores"`
-	BestMix float64           `json:"best_mix"`
+	BestMix number            `json:"best_mix"`
 	Items   int               `json:"items"`
 }
 
@@ -143,16 +168,16 @@ type productRef struct {
 }
 
 type manualPriceRequest struct {
-	StoreID  string   `json:"store_id"`
-	Name     string   `json:"name"`
-	Price    float64  `json:"price"`
-	Quantity *float64 `json:"quantity"`
-	Unit     *string  `json:"unit"`
-	PerUnit  bool     `json:"per_unit"`
+	StoreID  string  `json:"store_id"`
+	Name     string  `json:"name"`
+	Price    number  `json:"price"`
+	Quantity *number `json:"quantity"`
+	Unit     *string `json:"unit"`
+	PerUnit  bool    `json:"per_unit"`
 }
 
 func (r manualPriceRequest) toDomain() domain.ManualPrice {
-	return domain.ManualPrice{StoreID: r.StoreID, Name: r.Name, Price: r.Price, Quantity: r.Quantity, Unit: r.Unit, PerUnit: r.PerUnit}
+	return domain.ManualPrice{StoreID: r.StoreID, Name: r.Name, Price: domain.Decimal(r.Price), Quantity: fromNum(r.Quantity), Unit: r.Unit, PerUnit: r.PerUnit}
 }
 
 type bulkRequest struct {
@@ -179,13 +204,13 @@ func toStore(s domain.Store) storeJSON {
 }
 
 func toPrice(p domain.Price) priceJSON {
-	return priceJSON{ScrapedAt: p.ScrapedAt, Price: p.Price, RegularPrice: p.RegularPrice, UnitPrice: p.UnitPrice,
+	return priceJSON{ScrapedAt: p.ScrapedAt, Price: toNum(p.Price), RegularPrice: toNum(p.RegularPrice), UnitPrice: toNum(p.UnitPrice),
 		Unit: p.Unit, OnPromo: p.OnPromo, PromoLabel: p.PromoLabel, PromoEnds: p.PromoEnds, Available: p.Available}
 }
 
 func toProduct(p domain.Product) productJSON {
 	out := productJSON{ID: p.ID, StoreID: p.StoreID, SKU: p.SKU, URL: p.URL, Name: p.Name, Brand: p.Brand, EAN: p.EAN,
-		Category: p.Category, ImageURL: p.ImageURL, Quantity: p.Quantity, Unit: p.Unit, Score: p.Score, Rank: p.Rank,
+		Category: p.Category, ImageURL: p.ImageURL, Quantity: toNum(p.Quantity), Unit: p.Unit, Score: p.Score, Rank: p.Rank,
 		Pinned: p.Pinned, MatchedBy: p.MatchedBy, Manual: p.Manual}
 	if p.Latest != nil {
 		l := toPrice(*p.Latest)
@@ -200,17 +225,17 @@ func toItem(it domain.Item) itemJSON {
 }
 
 func toOffer(o domain.Offer) offerJSON {
-	return offerJSON{Product: toProduct(o.Product), Compare: o.Compare, CompareBy: o.CompareBy, Comparable: o.Comparable}
+	return offerJSON{Product: toProduct(o.Product), Compare: number(o.Compare), CompareBy: o.CompareBy, Comparable: o.Comparable}
 }
 
 func toStoreBest(sb domain.StoreBest) storeBestJSON {
-	return storeBestJSON{StoreID: sb.StoreID, Offer: toOffer(sb.Offer), Total: sb.Total,
+	return storeBestJSON{StoreID: sb.StoreID, Offer: toOffer(sb.Offer), Total: number(sb.Total),
 		Alternatives: mapSlice(sb.Alternatives, toOffer), Matches: sb.Matches}
 }
 
 func toComparison(c domain.Comparison) comparisonJSON {
 	out := comparisonJSON{Item: toItem(c.Item), ByStore: mapSlice(c.ByStore, toStoreBest), CompareBy: c.CompareBy,
-		Unit: c.Unit, Savings: c.Savings, SavingsPct: c.SavingsPct, Unpriced: c.Unpriced, RefAmount: c.RefAmount}
+		Unit: c.Unit, Savings: toNum(c.Savings), SavingsPct: toNum(c.SavingsPct), Unpriced: c.Unpriced, RefAmount: toNum(c.RefAmount)}
 	if c.Cheapest != nil {
 		o := toOffer(*c.Cheapest)
 		out.Cheapest = &o
@@ -219,8 +244,8 @@ func toComparison(c domain.Comparison) comparisonJSON {
 }
 
 func toBasket(b domain.Basket) basketJSON {
-	return basketJSON{BestMix: b.BestMix, Items: b.Items, Stores: mapSlice(b.Stores, func(s domain.BasketStore) basketStoreJSON {
-		return basketStoreJSON{StoreID: s.StoreID, Total: s.Total, Covered: s.Covered, Missing: s.Missing, Cheapest: s.Cheapest}
+	return basketJSON{BestMix: number(b.BestMix), Items: b.Items, Stores: mapSlice(b.Stores, func(s domain.BasketStore) basketStoreJSON {
+		return basketStoreJSON{StoreID: s.StoreID, Total: number(s.Total), Covered: s.Covered, Missing: s.Missing, Cheapest: s.Cheapest}
 	})}
 }
 
