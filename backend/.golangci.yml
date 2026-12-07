@@ -1,0 +1,46 @@
+version: "2"
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - depguard
+    - gocritic
+    - misspell
+    - revive
+  settings:
+    misspell:
+      locale: UK
+    revive:
+      rules:
+        - name: exported
+    # The dependency rule: domain <- app <- adapters, delivery. See /harness:clean-architecture.
+    depguard:
+      rules:
+        domain:
+          files: ["**/internal/domain/**"]
+          list-mode: strict
+          allow: [$gostd]
+        app:
+          files: ["**/internal/app/**", "!**/internal/app/apptest/**"]
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/HenriqueVaz/shopping-helper/backend/internal/domain
+            - github.com/HenriqueVaz/shopping-helper/backend/internal/app
+        adapters:
+          files: ["**/internal/adapters/**"]
+          deny:
+            - pkg: github.com/HenriqueVaz/shopping-helper/backend/internal/httpapi
+              desc: adapters must not depend on delivery
+        delivery:
+          files: ["**/internal/httpapi/**", "!$test"]
+          deny:
+            - pkg: github.com/HenriqueVaz/shopping-helper/backend/internal/adapters
+              desc: handlers call use cases in internal/app, never adapters
+            - pkg: github.com/jackc/pgx
+              desc: handlers never touch the database
+  exclusions:
+    presets: [comments, std-error-handling]
+
+formatters:
+  enable: [gofmt, goimports]

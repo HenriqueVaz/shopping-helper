@@ -1,5 +1,6 @@
-// Package store holds all database access for the API.
-package store
+// Package postgres implements the application ports on PostgreSQL. It is the only package that
+// writes SQL.
+package postgres
 
 import (
 	"context"
@@ -8,19 +9,25 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/app"
+	"github.com/HenriqueVaz/shopping-helper/backend/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	_ app.Catalogue = (*DB)(nil)
+	_ app.Items     = (*DB)(nil)
+)
 
+// DB is a connection pool that implements app.Catalogue and app.Items.
 type DB struct {
 	Pool *pgxpool.Pool
 }
 
+// Open connects and pings the database.
 func Open(ctx context.Context, url string) (*DB, error) {
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
@@ -33,6 +40,7 @@ func Open(ctx context.Context, url string) (*DB, error) {
 	return &DB{Pool: pool}, nil
 }
 
+// Close releases the pool.
 func (db *DB) Close() { db.Pool.Close() }
 
 // Migrate applies every *.sql file in dir that has not been applied yet, in name order.
@@ -76,54 +84,13 @@ func (db *DB) Migrate(ctx context.Context, dir string) error {
 	return nil
 }
 
-// ---------- types ----------
-
-type Store struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	BaseURL       string `json:"base_url"`
-	FullCatalogue bool   `json:"full_catalogue"`
-}
-
-type Price struct {
-	ScrapedAt    time.Time  `json:"scraped_at"`
-	Price        *float64   `json:"price"`
-	RegularPrice *float64   `json:"regular_price,omitempty"`
-	UnitPrice    *float64   `json:"unit_price,omitempty"`
-	Unit         *string    `json:"unit,omitempty"`
-	OnPromo      bool       `json:"on_promo"`
-	PromoLabel   *string    `json:"promo_label,omitempty"`
-	PromoEnds    *time.Time `json:"promo_ends,omitempty"`
-	Available    bool       `json:"available"`
-}
-
-type Product struct {
-	ID        int64    `json:"id"`
-	StoreID   string   `json:"store_id"`
-	SKU       string   `json:"sku"`
-	URL       string   `json:"url"`
-	Name      string   `json:"name"`
-	Brand     *string  `json:"brand,omitempty"`
-	EAN       *string  `json:"ean,omitempty"`
-	Category  *string  `json:"category,omitempty"`
-	ImageURL  *string  `json:"image_url,omitempty"`
-	Quantity  *float64 `json:"quantity,omitempty"`
-	Unit      *string  `json:"unit,omitempty"`
-	Latest    *Price   `json:"latest,omitempty"`
-	Score     float64  `json:"score,omitempty"` // search / suggestion relevance
-	Rank      int      `json:"rank,omitempty"`  // position among an item's matches in its store
-	Pinned    bool     `json:"pinned,omitempty"`
-	MatchedBy string   `json:"matched_by,omitempty"`
-	Manual    bool     `json:"manual,omitempty"` // price typed in by the user, not scraped
-}
-
 const productCols = `p.id, p.store_id, p.store_sku, p.url, p.name, p.brand, p.ean, p.category, p.image_url,
 	p.quantity::float8, p.unit, p.manual,
 	lp.scraped_at, lp.price::float8, lp.regular_price::float8, lp.unit_price::float8, lp.unit,
 	lp.on_promo, lp.promo_label, lp.promo_ends::timestamptz, lp.available`
 
-func scanProduct(row pgx.Row, extra ...any) (Product, error) {
-	var p Product
+func scanProduct(row pgx.Row, extra ...any) (domain.Product, error) {
+	var p domain.Product
 	var (
 		at                        *time.Time
 		price, regular, unitPrice *float64
@@ -138,7 +105,7 @@ func scanProduct(row pgx.Row, extra ...any) (Product, error) {
 		return p, err
 	}
 	if at != nil {
-		p.Latest = &Price{ScrapedAt: *at, Price: price, RegularPrice: regular, UnitPrice: unitPrice, Unit: unit,
+		p.Latest = &domain.Price{ScrapedAt: *at, Price: price, RegularPrice: regular, UnitPrice: unitPrice, Unit: unit,
 			OnPromo: deref(onPromo), PromoLabel: label, PromoEnds: ends, Available: deref(available)}
 	}
 	return p, nil
@@ -146,66 +113,38 @@ func scanProduct(row pgx.Row, extra ...any) (Product, error) {
 
 func deref(b *bool) bool { return b != nil && *b }
 
-// ---------- stores & health ----------
-
-func (db *DB) Stores(ctx context.Context) ([]Store, error) {
+// Stores lists the supermarkets by name.
+func (db *DB) Stores(ctx context.Context) ([]domain.Store, error) {
 	rows, err := db.Pool.Query(ctx, `SELECT id, name, base_url, full_catalogue FROM stores ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Store, error) {
-		var s Store
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (domain.Store, error) {
+		var s domain.Store
 		err := r.Scan(&s.ID, &s.Name, &s.BaseURL, &s.FullCatalogue)
 		return s, err
 	})
 }
 
-type RunStatus struct {
-	StoreID    string     `json:"store_id"`
-	Kind       string     `json:"kind"`
-	StartedAt  time.Time  `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	OK         int        `json:"ok"`
-	Errors     int        `json:"errors"`
-	LastError  *string    `json:"last_error,omitempty"`
-	Healthy    bool       `json:"healthy"`
-}
-
 // LatestRuns returns the most recent scraper run of each kind for each store.
-func (db *DB) LatestRuns(ctx context.Context) ([]RunStatus, error) {
+func (db *DB) LatestRuns(ctx context.Context) ([]domain.RunStatus, error) {
 	rows, err := db.Pool.Query(ctx, `
 		SELECT DISTINCT ON (store_id, kind) store_id, kind, started_at, finished_at, ok_count, error_count, last_error
 		FROM scrape_runs ORDER BY store_id, kind, started_at DESC`)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (RunStatus, error) {
-		var s RunStatus
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (domain.RunStatus, error) {
+		var s domain.RunStatus
 		err := r.Scan(&s.StoreID, &s.Kind, &s.StartedAt, &s.FinishedAt, &s.OK, &s.Errors, &s.LastError)
-		total := s.OK + s.Errors
-		s.Healthy = s.FinishedAt != nil && (total == 0 || s.Errors*2 <= total) &&
-			time.Since(s.StartedAt) < 36*time.Hour
 		return s, err
 	})
 }
 
-// ---------- products ----------
-
-type SearchParams struct {
-	Query   string
-	StoreID string
-	Limit   int
-}
-
-func (db *DB) SearchProducts(ctx context.Context, sp SearchParams) ([]Product, error) {
-	if sp.Limit <= 0 || sp.Limit > 100 {
-		sp.Limit = 30
-	}
-	q := strings.TrimSpace(sp.Query)
-	if q == "" {
-		return []Product{}, nil
-	}
-	// Every word must appear (accent-insensitive); rank by trigram similarity.
+// SearchProducts finds active products whose name or brand contains every word of the query
+// (accent-insensitive), ranked by trigram similarity.
+func (db *DB) SearchProducts(ctx context.Context, sp app.ProductQuery) ([]domain.Product, error) {
+	q := sp.Text
 	rows, err := db.Pool.Query(ctx, `
 		WITH words AS (SELECT unnest(string_to_array(norm_text($1), ' ')) AS w)
 		SELECT `+productCols+`, similarity(norm_text(p.name), norm_text($1))::float8 AS score
@@ -222,11 +161,11 @@ func (db *DB) SearchProducts(ctx context.Context, sp SearchParams) ([]Product, e
 	return collectProducts(rows, true)
 }
 
-func collectProducts(rows pgx.Rows, withScore bool) ([]Product, error) {
+func collectProducts(rows pgx.Rows, withScore bool) ([]domain.Product, error) {
 	defer rows.Close()
-	out := []Product{}
+	out := []domain.Product{}
 	for rows.Next() {
-		var p Product
+		var p domain.Product
 		var err error
 		if withScore {
 			var score float64
@@ -243,17 +182,19 @@ func collectProducts(rows pgx.Rows, withScore bool) ([]Product, error) {
 	return out, rows.Err()
 }
 
-func (db *DB) Product(ctx context.Context, id int64) (Product, error) {
+// Product returns one product with its latest price.
+func (db *DB) Product(ctx context.Context, id int64) (domain.Product, error) {
 	row := db.Pool.QueryRow(ctx, `SELECT `+productCols+` FROM products p
 		LEFT JOIN latest_prices lp ON lp.product_id = p.id WHERE p.id = $1`, id)
 	p, err := scanProduct(row)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return p, ErrNotFound
+		return p, domain.ErrNotFound
 	}
 	return p, err
 }
 
-func (db *DB) PriceHistory(ctx context.Context, productID int64, days int) ([]Price, error) {
+// PriceHistory returns a product's prices over the last days, oldest first.
+func (db *DB) PriceHistory(ctx context.Context, productID int64, days int) ([]domain.Price, error) {
 	rows, err := db.Pool.Query(ctx, `
 		SELECT scraped_at, price::float8, regular_price::float8, unit_price::float8, unit, on_promo, promo_label,
 		       promo_ends::timestamptz, available
@@ -262,8 +203,8 @@ func (db *DB) PriceHistory(ctx context.Context, productID int64, days int) ([]Pr
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Price, error) {
-		var p Price
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (domain.Price, error) {
+		var p domain.Price
 		err := r.Scan(&p.ScrapedAt, &p.Price, &p.RegularPrice, &p.UnitPrice, &p.Unit, &p.OnPromo, &p.PromoLabel, &p.PromoEnds, &p.Available)
 		return p, err
 	})

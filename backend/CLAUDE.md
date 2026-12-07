@@ -1,8 +1,20 @@
 # backend/
 
-Go module `github.com/HenriqueVaz/shopping-helper/backend`.
+Go module `github.com/HenriqueVaz/shopping-helper/backend`, four layers (enforced by depguard in
+`.golangci.yml`):
 
-- `internal/match` is the pure comparison core (cheapest offer, basket, suggestions). Keep it free of I/O.
-- `internal/store` is the only package that talks to Postgres. `internal/api` holds the HTTP handlers.
-- Integration tests read `DATABASE_URL`; migrations are applied from `../db/migrations` in tests.
-- `gofmt` and `go vet` must be clean; run `make lint` from the repo root.
+| Package | Layer | Holds |
+|---|---|---|
+| `internal/domain` | domain | Product, Item, Comparison, Basket; pure rules (cheapest offer, validation, scraper health). Std lib only, no JSON tags |
+| `internal/app` | application | `Shopping` use cases and the `Catalogue` / `Items` ports |
+| `internal/adapters/postgres` | adapter | The only SQL. Implements both ports; also runs migrations |
+| `internal/httpapi` | delivery | Routes, handlers and JSON DTOs (`dto.go` is the contract with `web/app.js`) |
+| `cmd/api` | composition root | Wires Postgres → use cases → HTTP |
+
+Testing:
+
+- Domain and use cases: plain unit tests. Use cases run on the fakes in `internal/app/apptest`.
+- Handlers: `handlers_test.go` on fakes; `e2e_test.go` through the router against Postgres.
+- Adapter: `internal/adapters/postgres` tests against Postgres. `pgtest.DB(t)` gives each test its own
+  migrated database, so packages can run in parallel.
+- `make cover` fails below 100% domain, 90% total, or the `.coverage-baseline.json` ratchet.

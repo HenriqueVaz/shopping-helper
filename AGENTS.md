@@ -8,7 +8,7 @@ working agreement for agents and humans changing the code.
 ## Layout
 
 ```
-backend/   Go 1.25 JSON API (net/http) that also serves web/; owns the migrations
+backend/   Go 1.25 JSON API in four layers (domain, app, adapters, httpapi); serves web/, runs migrations
 scraper/   Python scraper: store parsers, sitemap indexer, scheduler (writes to Postgres)
 web/       Static HTML + vanilla JS, no build step (talks to /api)
 db/        SQL migrations (applied in name order by the API) and demo seed data
@@ -25,13 +25,14 @@ Run everything from the repository root. The same targets run in CI.
 | Install toolchains' dependencies | `make setup` |
 | Start a throwaway Postgres for tests | `make db` (Docker) or export your own `DATABASE_URL` |
 | All tests | `make test` |
-| Format, vet and lint | `make lint` |
-| Coverage report and gate | `make cover` |
+| Format, vet, lint and layer rules (golangci-lint v2) | `make lint` |
+| Coverage gates (Go domain 100%, total 90%, ratchet) | `make cover` |
 | Run the API and UI on :8080 | `make run` |
 
 Tests that touch Postgres are skipped when `DATABASE_URL` is unset. Before you say a change is done,
 run them with a database: a skipped integration test proves nothing. The database needs the
-`pg_trgm` and `unaccent` extensions (stock `postgres:16` images have them).
+`pg_trgm` and `unaccent` extensions (stock `postgres:16` images have them), and the Go tests need a
+user that may create databases: each test gets its own copy of a migrated template.
 
 ## Architecture and testing
 

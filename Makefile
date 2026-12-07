@@ -27,12 +27,12 @@ test-go:
 test-py:
 	cd scraper && pytest -q
 
-lint:
-	cd backend && test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
-	cd backend && go vet ./...
+lint: ## gofmt, go vet, staticcheck and the layer rules (depguard) via golangci-lint
+	cd backend && golangci-lint run ./...
 
-cover:
-	cd backend && go test -coverpkg=./internal/... -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -1
+cover: ## coverage gates: Go domain 100%, Go total 90% and the .coverage-baseline.json ratchet
+	cd backend && go test -coverpkg=./internal/... -coverprofile=coverage.out ./...
+	python3 scripts/gocover.py backend/coverage.out
 	cd scraper && pytest -q --cov=shopping_scraper --cov-report=term-missing:skip-covered --cov-fail-under=$(PY_COVER_MIN)
 
 run:
