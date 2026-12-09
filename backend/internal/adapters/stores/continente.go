@@ -69,29 +69,23 @@ func (Continente) ParseProduct(page, url string) (domain.ProductSnapshot, error)
 		Available:    available(offer),
 	}
 	setUnitPrice(&snap, text(doc.Selection, ".pwc-tile--price-secondary"))
-	unitText := text(doc.Selection, ".ct-pdp--unit")
-	weighedPerKg(&snap, unitText)
+	weighedPerKg(&snap, text(doc.Selection, ".pwc-tile--price-primary"))
 	if snap.RegularPrice != nil && snap.Price != nil && snap.RegularPrice.Cmp(*snap.Price) > 0 {
 		snap.PromoLabel = opt(snap.DiscountLabel())
 	}
-	return snap.Finish(unitText, snap.Name), nil
+	return snap.Finish(text(doc.Selection, ".ct-pdp--unit"), snap.Name), nil
 }
 
-// weighedPerKg handles meat and fish sold by weight ("emb. 2,2 kg (aprox.)"): the price shown is per
-// kg ("6,45€/kg"), not for the approximate pack, so it must not be divided by the pack weight again.
-func weighedPerKg(s *domain.ProductSnapshot, unitText string) {
-	if s.Price == nil || !strings.Contains(strings.ToLower(unitText), "aprox") {
+// weighedPerKg handles meat and fish sold by weight ("emb. 2,2 kg (aprox.)", "Quant. Mínima = 1,55 kg").
+// Their main price is shown per kg ("6,45€/kg"), and the second figure is the estimated pack price
+// ("14,19€/un"), so the price itself is the unit price and must not be divided by the pack weight.
+func weighedPerKg(s *domain.ProductSnapshot, primaryText string) {
+	m := perUnitPriceRe.FindStringSubmatch(primaryText)
+	if s.Price == nil || m == nil {
 		return
 	}
-	q, ok := domain.ParseQuantity(unitText)
-	if !ok || q.Unit == "un" {
-		return
-	}
-	if s.UnitPrice != nil && s.Unit != nil && *s.Unit == q.Unit && s.UnitPrice.Cmp(*s.Price) != 0 {
-		return // the page states a different €/kg: trust it
-	}
-	// otherwise the page's second figure, if any, is the estimated pack price ("14,19€/un" for
-	// 2.2 kg at 6,45€/kg), not a price per kg
-	up, unit := *s.Price, q.Unit
-	s.Quantity, s.Unit, s.UnitPrice = &q.Amount, &unit, &up
+	up, unit := *s.Price, strings.ToLower(m[1])
+	s.UnitPrice, s.Unit = &up, &unit
 }
+
+var perUnitPriceRe = regexp.MustCompile(`(?i)/\s*(kg|l)\s*$`)

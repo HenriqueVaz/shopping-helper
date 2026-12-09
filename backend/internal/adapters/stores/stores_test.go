@@ -195,22 +195,26 @@ func TestAuchanUnitPriceEqualToPackPriceIsRecomputed(t *testing.T) {
 }
 
 func TestContinenteWeighedProductsArePricedPerKg(t *testing.T) {
-	// meat and fish sold by weight: "emb. 2,2 kg (aprox.)" with the price shown per kg
-	page := strings.ReplaceAll(fixture(t, "continente_regular.html"), "emb. 1 lt", "emb. 2,2 kg (aprox.)")
-	cases := []struct{ secondary, unitPrice string }{
-		{"", "0.87"},          // no €/kg shown: the price itself is per kg, not per 2.2 kg pack
-		{"0,87 €/kg", "0.87"}, // shown and equal to the price
-		{"0,40 €/kg", "0.4"},  // the page states another €/kg: trust it
-	}
-	for _, c := range cases {
-		p := strings.Replace(page, `<div class="pwc-tile--price-secondary d-none">`, `<div class="pwc-tile--price-secondary d-none">`+c.secondary, 1)
-		s, err := source("continente").ParseProduct(p, "https://example/")
+	// meat and fish sold by weight: the main price is per kg ("6,45€/kg") and the second figure is
+	// the estimated pack price ("14,19€/un"), whatever the size wording
+	base := strings.Replace(fixture(t, "continente_regular.html"), ",87€</span>", ",87€</span>/kg", 1)
+	base = strings.Replace(base, `<div class="pwc-tile--price-secondary d-none">`, `<div class="pwc-tile--price-secondary d-none">1,91€/un`, 1)
+	for _, size := range []string{"emb. 2,2 kg (aprox.)", "Quant. M&iacute;nima = 2,2 kg"} {
+		s, err := source("continente").ParseProduct(strings.ReplaceAll(base, "emb. 1 lt", size), "https://example/")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if *s.Unit != "kg" || s.Quantity.String() != "2.2" || s.UnitPrice.String() != c.unitPrice {
-			t.Errorf("%q: got %+v", c.secondary, flatten(s))
+		if *s.Unit != "kg" || s.Quantity.String() != "2.2" || s.Price.String() != "0.87" || s.UnitPrice.String() != "0.87" {
+			t.Errorf("%q: got %+v", size, flatten(s))
 		}
+	}
+	// a pack priced per pack keeps its €/kg from the size
+	s, err := source("continente").ParseProduct(strings.ReplaceAll(fixture(t, "continente_regular.html"), "emb. 1 lt", "emb. 2,2 kg"), "https://example/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.UnitPrice.String() != "0.3955" {
+		t.Errorf("pack: got %s", s.UnitPrice)
 	}
 }
 
