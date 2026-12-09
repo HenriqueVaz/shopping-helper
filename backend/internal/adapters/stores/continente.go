@@ -69,8 +69,27 @@ func (Continente) ParseProduct(page, url string) (domain.ProductSnapshot, error)
 		Available:    available(offer),
 	}
 	setUnitPrice(&snap, text(doc.Selection, ".pwc-tile--price-secondary"))
+	unitText := text(doc.Selection, ".ct-pdp--unit")
+	weighedPerKg(&snap, unitText)
 	if snap.RegularPrice != nil && snap.Price != nil && snap.RegularPrice.Cmp(*snap.Price) > 0 {
 		snap.PromoLabel = opt(snap.DiscountLabel())
 	}
-	return snap.Finish(text(doc.Selection, ".ct-pdp--unit"), snap.Name), nil
+	return snap.Finish(unitText, snap.Name), nil
+}
+
+// weighedPerKg handles meat and fish sold by weight ("emb. 2,2 kg (aprox.)"): the price shown is per
+// kg, not for the approximate pack, so it must not be divided by the pack weight again.
+func weighedPerKg(s *domain.ProductSnapshot, unitText string) {
+	if s.Price == nil || !strings.Contains(strings.ToLower(unitText), "aprox") {
+		return
+	}
+	q, ok := domain.ParseQuantity(unitText)
+	if !ok || q.Unit == "un" {
+		return
+	}
+	if s.UnitPrice != nil && s.Unit != nil && (*s.Unit != q.Unit || s.UnitPrice.Cmp(*s.Price) != 0) {
+		return // the page states a different €/kg: trust it
+	}
+	up, unit := *s.Price, q.Unit
+	s.Quantity, s.Unit, s.UnitPrice = &q.Amount, &unit, &up
 }
