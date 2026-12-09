@@ -78,7 +78,7 @@ func (Continente) ParseProduct(page, url string) (domain.ProductSnapshot, error)
 }
 
 // weighedPerKg handles meat and fish sold by weight ("emb. 2,2 kg (aprox.)"): the price shown is per
-// kg, not for the approximate pack, so it must not be divided by the pack weight again.
+// kg ("6,45€/kg"), not for the approximate pack, so it must not be divided by the pack weight again.
 func weighedPerKg(s *domain.ProductSnapshot, unitText string) {
 	if s.Price == nil || !strings.Contains(strings.ToLower(unitText), "aprox") {
 		return
@@ -87,9 +87,11 @@ func weighedPerKg(s *domain.ProductSnapshot, unitText string) {
 	if !ok || q.Unit == "un" {
 		return
 	}
-	if s.UnitPrice != nil && s.Unit != nil && (*s.Unit != q.Unit || s.UnitPrice.Cmp(*s.Price) != 0) {
+	if s.UnitPrice != nil && s.Unit != nil && *s.Unit == q.Unit && s.UnitPrice.Cmp(*s.Price) != 0 {
 		return // the page states a different €/kg: trust it
 	}
+	// otherwise the page's second figure, if any, is the estimated pack price ("14,19€/un" for
+	// 2.2 kg at 6,45€/kg), not a price per kg
 	up, unit := *s.Price, q.Unit
 	s.Quantity, s.Unit, s.UnitPrice = &q.Amount, &unit, &up
 }
