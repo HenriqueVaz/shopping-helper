@@ -69,8 +69,23 @@ func (Continente) ParseProduct(page, url string) (domain.ProductSnapshot, error)
 		Available:    available(offer),
 	}
 	setUnitPrice(&snap, text(doc.Selection, ".pwc-tile--price-secondary"))
+	weighedPerKg(&snap, text(doc.Selection, ".pwc-tile--price-primary"))
 	if snap.RegularPrice != nil && snap.Price != nil && snap.RegularPrice.Cmp(*snap.Price) > 0 {
 		snap.PromoLabel = opt(snap.DiscountLabel())
 	}
 	return snap.Finish(text(doc.Selection, ".ct-pdp--unit"), snap.Name), nil
 }
+
+// weighedPerKg handles meat and fish sold by weight ("emb. 2,2 kg (aprox.)", "Quant. Mínima = 1,55 kg").
+// Their main price is shown per kg ("6,45€/kg"), and the second figure is the estimated pack price
+// ("14,19€/un"), so the price itself is the unit price and must not be divided by the pack weight.
+func weighedPerKg(s *domain.ProductSnapshot, primaryText string) {
+	m := perUnitPriceRe.FindStringSubmatch(primaryText)
+	if s.Price == nil || m == nil {
+		return
+	}
+	up, unit := *s.Price, strings.ToLower(m[1])
+	s.UnitPrice, s.Unit = &up, &unit
+}
+
+var perUnitPriceRe = regexp.MustCompile(`(?i)/\s*(kg|l)\s*$`)

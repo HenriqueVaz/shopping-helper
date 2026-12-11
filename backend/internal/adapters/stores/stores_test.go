@@ -194,6 +194,30 @@ func TestAuchanUnitPriceEqualToPackPriceIsRecomputed(t *testing.T) {
 	}
 }
 
+func TestContinenteWeighedProductsArePricedPerKg(t *testing.T) {
+	// meat and fish sold by weight: the main price is per kg ("6,45€/kg") and the second figure is
+	// the estimated pack price ("14,19€/un"), whatever the size wording
+	base := strings.Replace(fixture(t, "continente_regular.html"), ",87€</span>", ",87€</span>/kg", 1)
+	base = strings.Replace(base, `<div class="pwc-tile--price-secondary d-none">`, `<div class="pwc-tile--price-secondary d-none">1,91€/un`, 1)
+	for _, size := range []string{"emb. 2,2 kg (aprox.)", "Quant. M&iacute;nima = 2,2 kg"} {
+		s, err := source("continente").ParseProduct(strings.ReplaceAll(base, "emb. 1 lt", size), "https://example/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *s.Unit != "kg" || s.Quantity.String() != "2.2" || s.Price.String() != "0.87" || s.UnitPrice.String() != "0.87" {
+			t.Errorf("%q: got %+v", size, flatten(s))
+		}
+	}
+	// a pack priced per pack keeps its €/kg from the size
+	s, err := source("continente").ParseProduct(strings.ReplaceAll(fixture(t, "continente_regular.html"), "emb. 1 lt", "emb. 2,2 kg"), "https://example/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.UnitPrice.String() != "0.3955" {
+		t.Errorf("pack: got %s", s.UnitPrice)
+	}
+}
+
 func TestFallbacksFromAnalyticsData(t *testing.T) {
 	// no JSON-LD: everything comes from the analytics attributes and the page
 	cont := `<h1> Leite </h1><div data-pid="77" data-product-detail-impression='{"items":[{"item_name":"","price":1.5,"item_brand":"Mimosa"}]}'></div>`
